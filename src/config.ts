@@ -6,6 +6,7 @@ import {
 } from "./openrouter.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";
+export type BotStatus = "online" | "idle" | "dnd" | "invisible";
 
 export const DEFAULT_SYSTEM_PROMPT = [
   "you are vxai, a reliable and thoughtful ai companion on fluxer.",
@@ -56,6 +57,8 @@ export interface AppConfig {
   rateLimitPerMinute: number;
   maxInputChars: number;
   logLevel: LogLevel;
+  botStatus: BotStatus;
+  botActivity: string | null;
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -159,6 +162,13 @@ function reasoningEffortValue(env: NodeJS.ProcessEnv): ReasoningEffort | null {
   );
 }
 
+function botStatusValue(env: NodeJS.ProcessEnv): BotStatus {
+  const raw = env.BOT_STATUS?.trim().toLowerCase();
+  if (!raw) return "online";
+  if (["online", "idle", "dnd", "invisible"].includes(raw)) return raw as BotStatus;
+  throw new Error("BOT_STATUS must be one of: online, idle, dnd, invisible");
+}
+
 function logLevelValue(env: NodeJS.ProcessEnv, fallback: LogLevel): LogLevel {
   const raw = env.LOG_LEVEL?.trim().toLowerCase();
   if (!raw) return fallback;
@@ -210,5 +220,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     rateLimitPerMinute: intValue(env, "RATE_LIMIT_PER_MINUTE", 8, 0, 1000),
     maxInputChars: intValue(env, "MAX_INPUT_CHARS", 4000, 100, 32_000),
     logLevel: logLevelValue(env, "info"),
+    botStatus: botStatusValue(env),
+    botActivity: optional(env, "BOT_ACTIVITY"),
   };
 }

@@ -1,5 +1,6 @@
-import { Client, Events, type Message } from "@fluxerjs/core";
+import { Client, EmbedBuilder, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
+import { formatUptime } from "./format.js";
 import {
   extractImageCandidates,
   type ImageAttachment,
@@ -34,10 +35,26 @@ export interface BotDeps {
   logger: Logger;
   rateLimiter: RateLimiter;
   queue: KeyedQueue;
+  activeThreads: Set<string>;
   resolveImages: (candidates: ImageCandidate[], maxImages: number) => Promise<ImageAttachment[]>;
 }
 
-const HUMAN_COMMANDS = new Set(["help", "start", "reset", "forget", "clear", "ping", "model"]);
+const HUMAN_COMMANDS = new Set([
+  "help",
+  "start",
+  "reset",
+  "forget",
+  "clear",
+  "ping",
+  "model",
+  "info",
+  "thread",
+  "pin",
+  "unpin",
+  "react",
+  "search",
+  "recall",
+]);
 
 /** Create the Fluxer client, using instance discovery for self-hosted instances. */
 export async function createFluxerClient(config: AppConfig): Promise<Client> {
@@ -45,6 +62,10 @@ export async function createFluxerClient(config: AppConfig): Promise<Client> {
     defaultReplyPing: false,
     defaultAllowedMentions: { parse: [] as Array<"users" | "roles" | "everyone">, repliedUser: false },
     gatewayDebug: config.logLevel === "debug",
+    presence: {
+      status: config.botStatus,
+      ...(config.botActivity ? { activities: [{ name: config.botActivity, type: 0 }] } : {}),
+    },
   };
 
   if (config.fluxerInstanceOrigin) {
@@ -56,7 +77,7 @@ export async function createFluxerClient(config: AppConfig): Promise<Client> {
 export function helpText(config: AppConfig): string {
   const p = config.prefix;
   return [
-    "**vxai** — your derpy ai companion on fluxer",
+    "**vxai** — your reliable ai companion on fluxer",
     "",
     "talk to me in dms, or mention me / reply to one of my messages in a server.",
     "",
@@ -65,6 +86,11 @@ export function helpText(config: AppConfig): string {
     `\`${p}reset\` — clear this channel's conversation memory`,
     `\`${p}ping\` — check that i'm alive`,
     `\`${p}model\` — show the current openrouter model`,
+    `\`${p}info\` — show model, memory and uptime info`,
+    `\`${p}thread [name]\` — start a thread from this message`,
+    `\`${p}pin\` / \`${p}unpin\` — pin or unpin the message you replied to`,
+    `\`${p}react <emoji>\` — react to the message you replied to`,
+    `\`${p}search <query>\` — search recent messages`,
     "",
     "ask me for a picture and i'll send one if i can find a good link with an image.",
     `powered by openrouter with deepseek on low thinking (\`${config.openrouterModel}\`).`,
@@ -105,8 +131,27 @@ async function safeReply(message: Message, content: string, logger: Logger): Pro
   }
 }
 
+async function safeReplyEmbed(message: Message, embed: EmbedBuilder, logger: Logger): Promise<void> {
+  try {
+    await message.reply({
+      embeds: [embed],
+      allowedMentions: { parse: [], repliedUser: false },
+    });
+  } catch (error) {
+    logger.warn("Could not send embed", {
+      channelId: message.channelId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function searchSnippet(content: string, limit = 140): string {
+  const clean = content.replace(/\s+/g, " ").trim();
+  return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
+}
+
 async function handleCommand(message: Message, command: { name: string; args: string }, deps: BotDeps): Promise<boolean> {
-  const { config, memory, logger } = deps;
+  const { config, memory, logger, client } = deps;
   if (!HUMAN_COMMANDS.has(command.name)) return false;
 
   switch (command.name) {
@@ -131,6 +176,128 @@ async function handleCommand(message: Message, command: { name: string; args: st
     case "model":
       await safeReply(message, `i'm currently using \`${config.openrouterModel}\` via openrouter.`, logger);
       return true;
+    case "info": {
+      const embed = new EmbedBuilder()
+        .setTitle("vxai")
+        .setDescription("a reliable ai companion on fluxer.")
+        .setColor(0x5865f2)
+        .addFields(
+          { name: "model", value: config.openrouterModel, inline: true },
+          { name: "thinking", value: config.reasoningEffort ?? "off", inline: true },
+          {
+            name: "memory",
+            value: config.maxHistoryMessages > 0 ? `${config.maxHistoryMessages} messages` : "off",
+            inline: true,
+          },
+          { name: "servers", value: String(client.guilds?.size ?? 0), inline: true },
+          { name: "uptime", value: formatUptime(client.uptime ?? null), inline: true },
+          {
+            name: "tools",
+            value: [...config.openrouterServerTools].join(", ") || "none",
+            inline: false,
+          },
+        )
+        .setFooter({ text: "powered by openrouter" })
+        .setTimestamp();
+      await safeReplyEmbed(message, embed, logger);
+      return true;
+    }
+    case "thread": {
+      const name = (command.args || "vxai chat").toLowerCase().slice(0, 100);
+      try {
+        const thread = await message.startThread({ name });
+        deps.activeThreads.add(thread.id);
+        try {
+          await thread.send({ content: "talk to me here." });
+        } catch {
+          // the thread link below is still useful if the welcome message fails
+        }
+        await safeReply(message, `started a thread: ${thread.toString()}`, logger);
+      } catch (error) {
+        logger.warn("Could not start thread", {
+          channelId: message.channelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await safeReply(message, "couldn't start a thread here.", logger);
+      }
+      return true;
+    }
+    case "pin":
+    case "unpin": {
+      const action = command.name === "pin" ? "pin" : "unpin";
+      const target = message.referencedMessage;
+      if (!target) {
+        await safeReply(message, `reply to a message and i'll ${action} it.`, logger);
+        return true;
+      }
+      try {
+        if (action === "pin") await target.pin();
+        else await target.unpin();
+        await safeReply(message, action === "pin" ? "pinned." : "unpinned.", logger);
+      } catch (error) {
+        logger.warn(`Could not ${action} message`, {
+          channelId: message.channelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await safeReply(message, `couldn't ${action} that message.`, logger);
+      }
+      return true;
+    }
+    case "react": {
+      const emoji = command.args.trim().split(/\s+/)[0] ?? "";
+      if (!emoji) {
+        await safeReply(message, "tell me which emoji to use.", logger);
+        return true;
+      }
+      const target = message.referencedMessage ?? message;
+      try {
+        await target.react(emoji);
+        await safeReply(message, "reacted.", logger);
+      } catch (error) {
+        logger.warn("Could not react", {
+          channelId: message.channelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await safeReply(message, "couldn't react with that.", logger);
+      }
+      return true;
+    }
+    case "search":
+    case "recall": {
+      const query = command.args.trim() || message.referencedMessage?.content?.trim() || "";
+      if (!query) {
+        await safeReply(message, "give me something to search for.", logger);
+        return true;
+      }
+      try {
+        const response = await client.searchMessages({
+          content: query,
+          hitsPerPage: 3,
+          sortBy: "timestamp",
+          sortOrder: "desc",
+        });
+        if ("indexing" in response) {
+          await safeReply(message, "search is still indexing; try again in a bit.", logger);
+          return true;
+        }
+        const matches = response.messages
+          .slice(0, 3)
+          .map((entry) => searchSnippet(String(entry.content ?? "")))
+          .filter(Boolean);
+        if (matches.length === 0) {
+          await safeReply(message, "no matches for that.", logger);
+          return true;
+        }
+        await safeReply(message, `found ${response.total} matches:\n${matches.map((line) => `- ${line}`).join("\n")}`, logger);
+      } catch (error) {
+        logger.warn("Search failed", {
+          channelId: message.channelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await safeReply(message, "search is unavailable right now.", logger);
+      }
+      return true;
+    }
     default:
       return false;
   }
@@ -141,7 +308,7 @@ async function handleCommand(message: Message, command: { name: string; args: st
  * conversation memory and the OpenRouter call.
  */
 export async function handleMessage(message: Message, deps: BotDeps): Promise<void> {
-  const { config, client, memory, ai, logger, rateLimiter, queue, resolveImages } = deps;
+  const { config, client, memory, ai, logger, rateLimiter, queue, activeThreads, resolveImages } = deps;
   const botUser = client.user;
   if (!botUser) return;
 
@@ -156,6 +323,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   }
 
   const isDM = message.guildId === null;
+
   const mentionPattern = new RegExp(`<@!?${escapeRegExp(botUser.id)}>`);
   const mentioned =
     message.mentions.some((user) => user.id === botUser.id) || mentionPattern.test(message.content);
@@ -167,7 +335,10 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     channelId: message.channelId,
     mentioned,
     repliedToBot,
-    respondToAll: config.respondToAll || (isBridged && config.bridgeRespondToAll),
+    respondToAll:
+      config.respondToAll ||
+      (isBridged && config.bridgeRespondToAll) ||
+      activeThreads.has(message.channelId),
     allowedGuildIds: config.allowedGuildIds,
     allowedChannelIds: config.allowedChannelIds,
   };

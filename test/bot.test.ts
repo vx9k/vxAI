@@ -20,8 +20,11 @@ interface FakeMessageOptions {
   channelId?: string;
   mentions?: Array<{ id: string }>;
   referencedAuthorId?: string | null;
+  referencedMessage?: unknown;
   webhookId?: string | null;
   attachmentCount?: number;
+  react?: (emoji: string) => Promise<void>;
+  startThread?: (options: { name: string }) => Promise<unknown>;
 }
 
 function createFakeMessage(options: FakeMessageOptions = {}) {
@@ -30,6 +33,7 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
     content: string;
     allowedMentions?: unknown;
     files?: unknown;
+    embeds?: unknown;
   }> = [];
   let typingCount = 0;
 
@@ -60,18 +64,28 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
     guildId: options.guildId === undefined ? null : options.guildId,
     channelId: options.channelId ?? "c1",
     mentions: options.mentions ?? [],
-    referencedMessage: options.referencedAuthorId
-      ? { author: { id: options.referencedAuthorId } }
-      : null,
+    referencedMessage:
+      options.referencedMessage ??
+      (options.referencedAuthorId ? { author: { id: options.referencedAuthorId } } : null),
     webhookId: options.webhookId ?? null,
     attachments: { size: options.attachmentCount ?? 0 },
     channel,
-    reply: async (payload: { content: string; allowedMentions?: unknown; files?: unknown }) => {
+    react: options.react ?? (async () => undefined),
+    startThread:
+      options.startThread ??
+      (async () => ({ id: "t1", toString: () => "<#t1>", send: async () => undefined })),
+    reply: async (payload: {
+      content: string;
+      allowedMentions?: unknown;
+      files?: unknown;
+      embeds?: unknown;
+    }) => {
       sent.push({
         kind: "reply",
         content: payload.content,
         allowedMentions: payload.allowedMentions,
         files: payload.files,
+        embeds: payload.embeds,
       });
       return {};
     },
@@ -98,6 +112,7 @@ function createDeps(
     config?: Partial<AppConfig>;
     chat?: (request: ChatRequest) => Promise<ChatResult>;
     resolveImages?: BotDeps["resolveImages"];
+    search?: (options: unknown) => Promise<unknown>;
   } = {},
 ) {
   const config: AppConfig = {
@@ -133,6 +148,8 @@ function createDeps(
     rateLimitPerMinute: 8,
     maxInputChars: 1000,
     logLevel: "silent",
+    botStatus: "online",
+    botActivity: null,
     ...overrides.config,
   };
 
@@ -146,7 +163,18 @@ function createDeps(
 
   const memory = new ConversationMemory({ path: null, maxMessages: config.maxHistoryMessages, ttlMs: 0, maxChannels: 10 });
   const logger = createLogger("silent");
-  const client = { user: { id: "bot1", username: "vxAI", bot: true } } as unknown as Client;
+  const searchCalls: unknown[] = [];
+  const client = {
+    user: { id: "bot1", username: "vxAI", bot: true },
+    guilds: { size: 2 },
+    uptime: 90_000,
+    searchMessages: async (options: unknown) => {
+      searchCalls.push(options);
+      return overrides.search
+        ? overrides.search(options)
+        : { messages: [], total: 0, hitsPerPage: 3, page: 0 };
+    },
+  } as unknown as Client;
 
   const deps: BotDeps = {
     config,
@@ -156,6 +184,7 @@ function createDeps(
     logger,
     rateLimiter: new RateLimiter(config.rateLimitPerMinute),
     queue: new KeyedQueue(),
+    activeThreads: new Set(),
     resolveImages: overrides.resolveImages ?? resolveImageAttachments,
   };
 
@@ -169,7 +198,7 @@ function createDeps(
     },
   };
 
-  return { deps: wrappedDeps, memory, calls };
+  return { deps: wrappedDeps, memory, calls, searchCalls };
 }
 
 test("ignores messages from bots and webhooks", async () => {
@@ -334,6 +363,144 @@ test("handles help and reset commands without calling the AI", async () => {
   assert.equal(calls.length, 0);
   assert.match(reset.sent[0]?.content ?? "", /cleared/i);
   assert.deepEqual(memory.history("c1"), []);
+});
+
+test("!thread starts a thread and links to it", async () => {
+  const { deps } = createDeps();
+  let options: { name: string } | null = null;
+  const threadMessages: string[] = [];
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "!thread cat chat",
+    startThread: async (threadOptions) => {
+      options = threadOptions;
+      return {
+        id: "t1",
+        toString: () => "<#t1>",
+        send: async (payload: { content: string }) => {
+          threadMessages.push(payload.content);
+          return {};
+        },
+      };
+    },
+  });
+
+  await handleMessage(message, deps);
+
+  assert.deepEqual(options, { name: "cat chat" });
+  assert.match(sent[0]?.content ?? "", /<#t1>/);
+  assert.equal(threadMessages[0], "talk to me here.");
+});
+
+test("responds to every message in a thread it started", async () => {
+  const { deps, calls } = createDeps();
+  const thread = createFakeMessage({
+    guildId: "g1",
+    content: "!thread cat chat",
+    startThread: async () => ({
+      id: "t1",
+      toString: () => "<#t1>",
+      send: async () => undefined,
+    }),
+  });
+  await handleMessage(thread.message, deps);
+
+  const followUp = createFakeMessage({ guildId: "g1", channelId: "t1", content: "hello in the thread" });
+  await handleMessage(followUp.message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.messages[1]?.content, "[ada]: hello in the thread");
+});
+
+test("!pin and !unpin act on the replied message", async () => {
+  const { deps } = createDeps();
+  let pinned = false;
+  let unpinned = false;
+  const target = {
+    author: { id: "u2" },
+    pin: async () => {
+      pinned = true;
+    },
+    unpin: async () => {
+      unpinned = true;
+    },
+  };
+
+  const pin = createFakeMessage({ guildId: "g1", content: "!pin", referencedMessage: target });
+  await handleMessage(pin.message, deps);
+  assert.equal(pinned, true);
+  assert.equal(pin.sent[0]?.content, "pinned.");
+
+  const unpin = createFakeMessage({ guildId: "g1", content: "!unpin", referencedMessage: target });
+  await handleMessage(unpin.message, deps);
+  assert.equal(unpinned, true);
+  assert.equal(unpin.sent[0]?.content, "unpinned.");
+});
+
+test("!pin asks for a reply when there is no target", async () => {
+  const { deps } = createDeps();
+  const { message, sent } = createFakeMessage({ guildId: "g1", content: "!pin" });
+  await handleMessage(message, deps);
+  assert.match(sent[0]?.content ?? "", /reply to a message/i);
+});
+
+test("!react uses the replied message", async () => {
+  const { deps } = createDeps();
+  let reacted = "";
+  const target = {
+    author: { id: "u2" },
+    react: async (emoji: string) => {
+      reacted = emoji;
+    },
+  };
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "!react 🐱",
+    referencedMessage: target,
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(reacted, "🐱");
+  assert.equal(sent[0]?.content, "reacted.");
+});
+
+test("!info replies with a Fluxer embed", async () => {
+  const { deps } = createDeps();
+  const { message, sent } = createFakeMessage({ guildId: "g1", content: "!info" });
+
+  await handleMessage(message, deps);
+
+  const embeds = sent[0]?.embeds as Array<{ data?: { title?: string; description?: string } }> | undefined;
+  assert.ok(embeds?.[0]);
+  assert.equal(embeds[0]?.data?.title, "vxai");
+  assert.match(embeds[0]?.data?.description ?? "", /reliable/i);
+});
+
+test("!search uses the Fluxer search API and renders matches", async () => {
+  const { deps, searchCalls } = createDeps({
+    search: async () => ({
+      messages: [{ content: "we talked about cats yesterday" }],
+      channels: [],
+      total: 1,
+      hitsPerPage: 3,
+      page: 0,
+    }),
+  });
+  const { message, sent } = createFakeMessage({ guildId: "g1", content: "!search cats" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(searchCalls.length, 1);
+  assert.deepEqual(searchCalls[0], { content: "cats", hitsPerPage: 3, sortBy: "timestamp", sortOrder: "desc" });
+  assert.match(sent[0]?.content ?? "", /cats yesterday/);
+});
+
+test("!search explains when the index is not ready", async () => {
+  const { deps } = createDeps({ search: async () => ({ indexing: true }) });
+  const { message, sent } = createFakeMessage({ guildId: "g1", content: "!search cats" });
+  await handleMessage(message, deps);
+  assert.match(sent[0]?.content ?? "", /indexing/i);
 });
 
 test("canned replies are lowercase and emoji-free", async () => {

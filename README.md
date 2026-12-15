@@ -13,6 +13,7 @@ Licensed under [AGPL-3.0-or-later](LICENSE).
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
 - 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
 - 🌉 **Bridge-aware** — can optionally answer Discord→Fluxer messages relayed through webhooks (Bifröst/Fluxcord)
+- 🧰 **Fluxer API features** — threads, pins, reactions, embeds, message search, presence, and typing indicators
 - 🔀 **Any OpenRouter model** — change `OPENROUTER_MODEL`, thinking effort and server tools, with retries, timeouts, and optional attribution headers
 - 🛡️ **Safety controls** — startup API-key validation, guild/channel allowlists, per-user rate limiting, input clipping, no mention pings, and no leaking of secrets
 - 🔌 **Self-hosted Fluxer support** — instance discovery via `/.well-known/fluxer` when `FLUXER_INSTANCE_ORIGIN` is set
@@ -101,8 +102,27 @@ History is persisted in `./data` on the host.
 | `!reset` (also `!forget`, `!clear`) | Clear this channel's conversation memory |
 | `!ping` | Check that the bot is alive |
 | `!model` | Show the current OpenRouter model |
+| `!info` | Embed with model, memory, servers, uptime and enabled tools |
+| `!thread [name]` | Start a thread from the command message; the bot answers every message there |
+| `!pin` / `!unpin` | Pin or unpin the message you replied to |
+| `!react <emoji>` | React to the message you replied to (or the command message) |
+| `!search <query>` (also `!recall`) | Search recent messages through Fluxer's search API |
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
+
+### Fluxer API features
+
+Beyond chat, vxAI uses the Fluxer API for:
+
+- **threads** — `!thread` starts a thread and makes it a dedicated conversation (all messages in that thread get answered)
+- **pins** — `!pin` / `!unpin` act on the message you replied to
+- **reactions** — `!react <emoji>` reacts to the replied message or the command
+- **embeds** — `!info` renders a compact Fluxer embed
+- **search** — `!search <query>` uses Fluxer's message search (bot scope)
+- **presence** — configurable `BOT_STATUS` and `BOT_ACTIVITY`
+- **messages** — replies, mentions, typing indicators, attachments and message splitting
+
+Moderation features are intentionally out of scope. Commands respect Fluxer permissions: if the bot cannot pin, start a thread, or react, it reports the failure instead of crashing.
 
 ### Discord bridge support
 
@@ -160,6 +180,8 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `RATE_LIMIT_PER_MINUTE` | | `8` | Per-user AI requests per minute (`0` disables) |
 | `MAX_INPUT_CHARS` | | `4000` | Max user message characters sent to the model |
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
+| `BOT_STATUS` | | `online` | Presence: `online`, `idle`, `dnd`, or `invisible` |
+| `BOT_ACTIVITY` | | — | Optional activity text shown under the bot's name |
 
 ### Customising the companion
 

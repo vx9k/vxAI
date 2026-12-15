@@ -53,6 +53,7 @@ async function main(): Promise<void> {
     logger,
     rateLimiter: new RateLimiter(config.rateLimitPerMinute),
     queue: new KeyedQueue(),
+    activeThreads: new Set<string>(),
     resolveImages: (candidates: ImageCandidate[], maxImages: number) =>
       resolveImageAttachments(candidates, maxImages),
   };

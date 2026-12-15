@@ -71,6 +71,7 @@ test/             one test file per module (strict TypeScript)
 - Never include API keys, tokens, or raw Authorization headers in logs, errors, or bot replies.
 - `verifyOpenRouterKey` checks `GET /key` before Fluxer connects (disable with `OPENROUTER_VALIDATE_KEY=false`). Keep `GET /key` error handling actionable and keep the key out of messages.
 - Do not add commands or features that execute arbitrary code or shell commands from chat input.
+- Fluxer API commands live in `handleCommand` (`!info`, `!thread`, `!pin`, `!unpin`, `!react`, `!search`). Keep moderation out of scope. Threads started with `!thread` are tracked in `activeThreads` and answer every message. Commands must report permission/API failures rather than crash.
 - Avoid unbounded memory growth: respect history/TTL/channel limits and rate limits.
 
 ## Making changes

@@ -2,6 +2,22 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] — 2026-12-15
+
+### Added
+
+- `!info` — Fluxer embed with model, thinking effort, memory, server count, uptime and tools.
+- `!thread [name]` — starts a Fluxer thread; the bot answers every message in threads it created.
+- `!pin` / `!unpin` — pin or unpin the replied-to message.
+- `!react <emoji>` — react to the replied-to message or the command message.
+- `!search <query>` / `!recall` — Fluxer message search with snippets and indexing feedback.
+- Configurable bot presence via `BOT_STATUS` and `BOT_ACTIVITY`.
+
+### Changed
+
+- Help text lists the new Fluxer API commands.
+- Moderation features remain intentionally out of scope.
+
 ## [0.6.0] — 2026-12-15
 
 ### Added
