@@ -77,13 +77,14 @@ function createDeps(overrides: { config?: Partial<AppConfig>; chat?: (request: C
     fluxerBotToken: "token",
     fluxerInstanceOrigin: null,
     openrouterApiKey: "key",
-    openrouterModel: "openrouter/free",
+    openrouterModel: "deepseek/deepseek-v4.1-flash",
     openrouterBaseUrl: "https://openrouter.ai/api/v1",
     openrouterSiteUrl: null,
     openrouterSiteName: "vxAI",
     systemPrompt: "You are vxAI.",
+    reasoningEffort: "low",
     maxTokens: 200,
-    temperature: 0.8,
+    temperature: 0.9,
     requestTimeoutMs: 1000,
     maxRetries: 0,
     maxHistoryMessages: 10,
@@ -159,6 +160,7 @@ test("replies in DMs and remembers the turn", async () => {
     { role: "user", content: "[ada]: hello vxAI" },
   ]);
   assert.equal(calls[0]?.sessionId, "c1");
+  assert.deepEqual(calls[0]?.reasoning, { effort: "low", exclude: true });
   assert.equal(sent[0]?.kind, "reply");
   assert.equal(sent[0]?.content, "Hi there!");
   assert.deepEqual(sent[0]?.allowedMentions, { parse: [], repliedUser: false });
@@ -265,6 +267,14 @@ test("rate limits users", async () => {
   await handleMessage(second.message, deps);
   assert.equal(calls.length, 1);
   assert.match(second.sent[0]?.content ?? "", /slow down/i);
+});
+
+test("can disable reasoning when OPENROUTER_REASONING_EFFORT is off", async () => {
+  const { deps, calls } = createDeps({ config: { reasoningEffort: null } });
+  const { message } = createFakeMessage({ content: "hi" });
+  await handleMessage(message, deps);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.reasoning, null);
 });
 
 test("answers attachment-only messages without calling the AI", async () => {

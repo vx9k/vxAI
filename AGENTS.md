@@ -11,7 +11,9 @@ Key docs:
 - Fluxer.js SDK (used by this project): https://fluxer.js.org/
 - OpenRouter API: https://openrouter.ai/docs/
 - OpenRouter Chat Completions reference: https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion
+- OpenRouter reasoning tokens: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
 - OpenRouter models: https://openrouter.ai/models
+- Default model: `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`
 
 ## Workflow: 3:1 TDD, pure TypeScript, strict typing
 
@@ -51,6 +53,7 @@ test/             one test file per module (strict TypeScript)
 ## Conventions
 
 - Keep runtime dependencies minimal. `@fluxerjs/core` is currently the only runtime dependency; OpenRouter is called with native `fetch`.
+- Default model/reasoning lives in `src/config.ts` (`deepseek/deepseek-v4.1-flash`, `low`, hidden reasoning). The default persona in `DEFAULT_SYSTEM_PROMPT` is intentionally silly/a bit dumb, but must stay honest and careful for serious topics.
 - Use dependency injection for testability (e.g. `OpenRouterClient` accepts `fetchImpl`/`sleep`; `handleMessage` takes `BotDeps`).
 - Keep the test suite hermetic: no real network calls, no real tokens, no writes outside temp dirs. Tests must not require Fluxer/OpenRouter credentials.
 - Log through `src/logger.ts`. Never log tokens, API keys, or full message content at info level.

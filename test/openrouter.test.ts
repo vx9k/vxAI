@@ -53,6 +53,29 @@ test("sends a correct chat completion request and parses the response", async ()
   assert.equal(body.temperature, 0.7);
   assert.equal(body.max_completion_tokens, 200);
   assert.equal(body.session_id, "channel-1");
+  assert.equal(body.reasoning, undefined);
+});
+
+test("sends low reasoning with exclude and allows request overrides", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "deepseek/deepseek-v4.1-flash",
+    reasoning: { effort: "low", exclude: true },
+    fetchImpl: async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return jsonResponse(okBody);
+    },
+  });
+
+  await client.chat({ messages: [{ role: "user", content: "hi" }] });
+  assert.deepEqual(bodies[0]?.reasoning, { effort: "low", exclude: true });
+
+  await client.chat({ messages: [{ role: "user", content: "hi" }], reasoning: { effort: "high" } });
+  assert.deepEqual(bodies[1]?.reasoning, { effort: "high" });
+
+  await client.chat({ messages: [{ role: "user", content: "hi" }], reasoning: null });
+  assert.equal(bodies[2]?.reasoning, undefined);
 });
 
 test("supports array content parts", async () => {

@@ -2,6 +2,16 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] — 2026-12-15
+
+### Changed
+
+- Default OpenRouter model is now `deepseek/deepseek-v4.1-flash`.
+- Requests use OpenRouter reasoning with `effort: "low"` and `exclude: true` (low thinking mode; reasoning text hidden).
+- Added `OPENROUTER_REASONING_EFFORT` (default `low`; `off` omits the reasoning field).
+- Default persona is now intentionally silly/goofy and a bit dumb, while staying honest and careful on serious topics.
+- Default temperature raised from `0.8` to `0.9`.
+
 ## [0.1.0] — 2026-12-15
 
 ### Added

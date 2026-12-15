@@ -3,6 +3,16 @@ export interface ChatMessage {
   content: string;
 }
 
+export const REASONING_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"] as const;
+
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+export interface ReasoningConfig {
+  effort: ReasoningEffort;
+  /** Ask OpenRouter not to return the reasoning text (it is still used internally). */
+  exclude?: boolean;
+}
+
 export interface OpenRouterUsage {
   promptTokens?: number;
   completionTokens?: number;
@@ -23,6 +33,7 @@ export interface OpenRouterOptions {
   maxRetries?: number;
   siteUrl?: string | null;
   siteName?: string | null;
+  reasoning?: ReasoningConfig | null;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -33,6 +44,8 @@ export interface ChatRequest {
   temperature?: number;
   maxTokens?: number;
   sessionId?: string;
+  /** Overrides the client default. Pass null to omit the reasoning field. */
+  reasoning?: ReasoningConfig | null;
   signal?: AbortSignal;
 }
 
@@ -91,6 +104,7 @@ export class OpenRouterClient {
   private readonly maxRetries: number;
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly defaultReasoning: ReasoningConfig | null;
 
   constructor(private readonly options: OpenRouterOptions) {
     if (!options.apiKey) throw new Error("OpenRouter API key is required");
@@ -99,6 +113,7 @@ export class OpenRouterClient {
     this.maxRetries = options.maxRetries ?? 1;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.sleep = options.sleep ?? defaultSleep;
+    this.defaultReasoning = options.reasoning ?? null;
   }
 
   async chat(request: ChatRequest): Promise<ChatResult> {
@@ -113,6 +128,14 @@ export class OpenRouterClient {
     if (request.temperature !== undefined) body.temperature = request.temperature;
     if (request.maxTokens !== undefined) body.max_completion_tokens = request.maxTokens;
     if (request.sessionId) body.session_id = request.sessionId.slice(0, 256);
+
+    const reasoning = request.reasoning !== undefined ? request.reasoning : this.defaultReasoning;
+    if (reasoning) {
+      body.reasoning = {
+        effort: reasoning.effort,
+        ...(reasoning.exclude ? { exclude: true } : {}),
+      };
+    }
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.options.apiKey}`,

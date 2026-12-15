@@ -207,6 +207,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
         temperature: config.temperature,
         maxTokens: config.maxTokens,
         sessionId: message.channelId,
+        reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
       });
     } catch (error) {
       logger.error("OpenRouter chat failed", {

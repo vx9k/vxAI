@@ -11,12 +11,13 @@ test("loads required values and sensible defaults", () => {
   const config = loadConfig(baseEnv);
   assert.equal(config.fluxerBotToken, "app.secret-token");
   assert.equal(config.openrouterApiKey, "sk-or-v1-secret");
-  assert.equal(config.openrouterModel, "openrouter/free");
+  assert.equal(config.openrouterModel, "deepseek/deepseek-v4.1-flash");
   assert.equal(config.openrouterBaseUrl, "https://openrouter.ai/api/v1");
   assert.equal(config.openrouterSiteName, "vxAI");
   assert.equal(config.systemPrompt, DEFAULT_SYSTEM_PROMPT);
+  assert.equal(config.reasoningEffort, "low");
   assert.equal(config.maxTokens, 600);
-  assert.equal(config.temperature, 0.8);
+  assert.equal(config.temperature, 0.9);
   assert.equal(config.maxHistoryMessages, 24);
   assert.equal(config.storePath, "data/memory.json");
   assert.equal(config.prefix, "!");
@@ -89,6 +90,26 @@ test("rejects invalid values without echoing secrets", () => {
   assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_ALL: "maybe" }), /RESPOND_TO_ALL/);
   assert.throws(() => loadConfig({ ...baseEnv, LOG_LEVEL: "verbose" }), /LOG_LEVEL/);
   assert.throws(() => loadConfig({ ...baseEnv, RATE_LIMIT_PER_MINUTE: "-1" }), /RATE_LIMIT_PER_MINUTE/);
+});
+
+test("default companion prompt is silly but stays honest and careful", () => {
+  const prompt = DEFAULT_SYSTEM_PROMPT.toLowerCase();
+  assert.match(prompt, /silly/);
+  assert.match(prompt, /dumb|airhead|goofy/);
+  assert.match(prompt, /honest/);
+  assert.match(prompt, /serious/);
+});
+
+test("parse reasoning effort values and allow turning thinking off", () => {
+  assert.equal(loadConfig({ ...baseEnv, OPENROUTER_REASONING_EFFORT: "high" }).reasoningEffort, "high");
+  assert.equal(loadConfig({ ...baseEnv, OPENROUTER_REASONING_EFFORT: "LOW" }).reasoningEffort, "low");
+  assert.equal(loadConfig({ ...baseEnv, OPENROUTER_REASONING_EFFORT: "none" }).reasoningEffort, "none");
+  assert.equal(loadConfig({ ...baseEnv, OPENROUTER_REASONING_EFFORT: "off" }).reasoningEffort, null);
+  assert.equal(loadConfig({ ...baseEnv, OPENROUTER_REASONING_EFFORT: "disabled" }).reasoningEffort, null);
+  assert.throws(
+    () => loadConfig({ ...baseEnv, OPENROUTER_REASONING_EFFORT: "turbo" }),
+    /OPENROUTER_REASONING_EFFORT/,
+  );
 });
 
 test("allows disabling persistence with empty or off values", () => {
