@@ -116,9 +116,17 @@ Name triggers are deliberately conservative: a bare `vxai`, a greeting such as �
 
 ### Memory and capabilities
 
-Conversation history is stored per channel and filtered before each request. Assistant messages that claim the bot cannot see/send images are dropped, and every system prompt includes a current-capabilities block: image vision, OCR, outgoing image attachments, reactions, pins, search and threads. Older memory files (schema version 1) are archived and rebuilt under the current version so stale denials do not stick around.
+Conversation history is stored per channel and filtered before each request. Assistant messages that claim the bot cannot see/send images are dropped, and every system prompt includes a current-capabilities block: image vision, OCR, outgoing image attachments, reactions, pins, search, threads and facts.
 
-History is also trimmed to `HISTORY_MAX_TOKENS` (approximate, newest-first) in addition to `HISTORY_MAX_MESSAGES`. This keeps a busy channel from sending an oversized context while retaining the most recent turns. The current user message is always included even when old history has to be dropped.
+Memory schema is now **version 3**: active recent messages, an archived history, rolling model-generated summaries, durable channel/user facts, keyword retrieval over archives, and token-aware active history trimming. Version 2 memory migrates automatically; incompatible versions are archived and rebuilt. Active history is trimmed to `HISTORY_MAX_TOKENS` in addition to `HISTORY_MAX_MESSAGES`, and the current user message is always included.
+
+Memory commands:
+
+- `!remember <fact>` — save a channel fact
+- `!remember me <fact>` — save a fact about you across channels
+- `!memory` — show active/archive counts, summary status, facts and token estimate
+
+If `MEMORY_SUMMARY=true`, archived messages are summarized in batches. Relevant archived messages are retrieved by keyword overlap (`MEMORY_RETRIEVAL_LIMIT`). Summaries, facts and retrieved snippets are appended to the system prompt as a `memory context` block.
 
 ### Images and OCR
 
@@ -213,6 +221,13 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `OPENROUTER_MAX_RETRIES` | | `1` | Retries for 429/5xx/network errors |
 | `HISTORY_MAX_MESSAGES` | | `24` | Messages kept per channel (`0` disables memory) |
 | `HISTORY_MAX_TOKENS` | | `6000` | Approximate token budget for history sent per request (`0` disables) |
+| `HISTORY_ARCHIVE_MAX_MESSAGES` | | `500` | Older messages kept per channel for summaries/retrieval |
+| `MEMORY_SUMMARY` | | `true` | Generate rolling summaries of archived history |
+| `MEMORY_SUMMARY_BATCH` | | `10` | Archived messages per summary update |
+| `MEMORY_SUMMARY_MAX_TOKENS` | | `300` | Max tokens per generated summary |
+| `MEMORY_RETRIEVAL_LIMIT` | | `3` | Relevant archived messages injected per request |
+| `MEMORY_MAX_FACTS` | | `20` | Max durable facts per channel/user |
+| `USER_MEMORY_IN_GUILDS` | | `true` | Include per-user facts in public channels too |
 | `HISTORY_TTL_MS` | | `604800000` (7 days) | Expire messages older than this (`0` = never) |
 | `HISTORY_MAX_CHANNELS` | | `500` | Max channels retained in memory |
 | `STORE_PATH` | | `data/memory.json` | Persistence file; `none`/empty = in-memory only |
@@ -305,7 +320,8 @@ See [AGENTS.md](AGENTS.md) for contributor and AI-agent guidelines, [CONTRIBUTIN
 - Bot replies disable mention parsing and reply pings to prevent mention abuse.
 - With `web_search` or `web_fetch` enabled, search queries and URLs go through OpenRouter to its search/fetch backends; disable with `OPENROUTER_SERVER_TOOLS=none` if that is not acceptable.
 - Image attachments from messages and replies are sent to OpenRouter as image URLs for vision/OCR. Use `MAX_INPUT_IMAGES=0` to disable image input. Images are not stored in `data/memory.json`.
-- Image attachments are only created for HTTPS URLs on public hosts. Direct images need a known image extension; page URLs are fetched with a 10s timeout and 2 MB HTML limit, and their extracted `og:image`/`twitter:image`/`<img>` URL is validated again. Private, localhost, credentialed and non-image URLs are ignored. Fluxer fetches the final attachment URL.
+- Memory summaries and durable facts are sent to OpenRouter as context. Per-user facts are included in public channels when `USER_MEMORY_IN_GUILDS=true`; set it to `false` to keep them to DMs and bot-created threads. Treat `data/memory.json` as sensitive.
+- Outgoing images are only created for HTTPS URLs on public hosts. Direct images need a known image extension; page URLs are fetched with a 10s timeout and 2 MB HTML limit. vxAI downloads the image bytes, checks the actual content type and size, then uploads them to Fluxer instead of hotlinking the URL. Private, localhost, credentialed and non-image URLs are ignored.
 - If you believe you found a vulnerability, please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## License

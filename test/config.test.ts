@@ -25,6 +25,13 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.temperature, 0.9);
   assert.equal(config.maxHistoryMessages, 24);
   assert.equal(config.historyMaxTokens, 6000);
+  assert.equal(config.historyArchiveMaxMessages, 500);
+  assert.equal(config.memorySummary, true);
+  assert.equal(config.memorySummaryBatch, 10);
+  assert.equal(config.memorySummaryMaxTokens, 300);
+  assert.equal(config.memoryRetrievalLimit, 3);
+  assert.equal(config.memoryMaxFacts, 20);
+  assert.equal(config.userMemoryInGuilds, true);
   assert.equal(config.storePath, "data/memory.json");
   assert.equal(config.prefix, "!");
   assert.equal(config.botName, "vxai");
@@ -59,6 +66,13 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
     OPENROUTER_TEMPERATURE: "0.25",
     HISTORY_MAX_MESSAGES: "8",
     HISTORY_MAX_TOKENS: "1200",
+    HISTORY_ARCHIVE_MAX_MESSAGES: "100",
+    MEMORY_SUMMARY: "false",
+    MEMORY_SUMMARY_BATCH: "5",
+    MEMORY_SUMMARY_MAX_TOKENS: "200",
+    MEMORY_RETRIEVAL_LIMIT: "2",
+    MEMORY_MAX_FACTS: "10",
+    USER_MEMORY_IN_GUILDS: "false",
     HISTORY_TTL_MS: "0",
     STORE_PATH: "none",
     BOT_PREFIX: "/",
@@ -91,6 +105,13 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
   assert.equal(config.temperature, 0.25);
   assert.equal(config.maxHistoryMessages, 8);
   assert.equal(config.historyMaxTokens, 1200);
+  assert.equal(config.historyArchiveMaxMessages, 100);
+  assert.equal(config.memorySummary, false);
+  assert.equal(config.memorySummaryBatch, 5);
+  assert.equal(config.memorySummaryMaxTokens, 200);
+  assert.equal(config.memoryRetrievalLimit, 2);
+  assert.equal(config.memoryMaxFacts, 10);
+  assert.equal(config.userMemoryInGuilds, false);
   assert.equal(config.historyTtlMs, 0);
   assert.equal(config.storePath, null);
   assert.equal(config.prefix, "/");

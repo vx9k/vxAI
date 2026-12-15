@@ -1,6 +1,6 @@
 import { Client, EmbedBuilder, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
-import { trimHistory } from "./context.js";
+import { buildMemoryContext, estimateTokens, retrieveArchived, trimHistory } from "./context.js";
 import { formatUptime } from "./format.js";
 import { filterStaleCapabilityClaims } from "./history.js";
 import { splitForChat } from "./messages.js";
@@ -63,6 +63,8 @@ const COMMAND_HELP: readonly CommandHelp[] = [
   { names: ["unpin"], description: "unpin the message you replied to" },
   { names: ["react"], usage: " <emoji>", description: "react to the message you replied to" },
   { names: ["search", "recall"], usage: " <query>", description: "search recent messages" },
+  { names: ["remember"], usage: " <fact>", description: "remember a durable fact; prefix with 'me' for a user fact" },
+  { names: ["memory"], description: "show memory, summary and context stats" },
 ];
 
 const HUMAN_COMMANDS = new Set(COMMAND_HELP.flatMap((entry) => entry.names));
@@ -173,6 +175,51 @@ async function safeReplyEmbed(message: Message, embed: EmbedBuilder, logger: Log
 function searchSnippet(content: string, limit = 140): string {
   const clean = content.replace(/\s+/g, " ").trim();
   return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
+}
+
+async function maybeUpdateSummary(message: Message, deps: BotDeps): Promise<void> {
+  const { config, memory, ai, logger } = deps;
+  if (!config.memorySummary) return;
+
+  const pending = filterStaleCapabilityClaims(memory.pendingSummary(message.channelId)).slice(
+    0,
+    60,
+  );
+  if (pending.length < config.memorySummaryBatch) return;
+
+  const existing = memory.summary(message.channelId) ?? "(none)";
+  const transcript = pending.map((entry) => `${entry.role}: ${entry.content}`).join("\n");
+
+  try {
+    const result = await ai.chat({
+      messages: [
+        {
+          role: "system",
+          content:
+            "you maintain a compact memory summary for a chat companion. keep durable facts, preferences, unresolved questions and useful context. be concise, do not invent details, and do not include filler.",
+        },
+        {
+          role: "user",
+          content: `existing summary:\n${existing}\n\nnew messages:\n${transcript}`,
+        },
+      ],
+      model: config.openrouterModel,
+      temperature: 0.2,
+      maxTokens: config.memorySummaryMaxTokens,
+      reasoning: config.reasoningEffort ? { effort: "low", exclude: true } : null,
+    });
+    const summary = result.content.trim();
+    if (summary) {
+      const through = pending[pending.length - 1]?.ts ?? Date.now();
+      memory.setSummary(message.channelId, summary, through);
+      logger.debug("Updated conversation summary", { channelId: message.channelId });
+    }
+  } catch (error) {
+    logger.warn("Could not update conversation summary", {
+      channelId: message.channelId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 async function handleCommand(message: Message, command: { name: string; args: string }, deps: BotDeps): Promise<boolean> {
@@ -323,6 +370,54 @@ async function handleCommand(message: Message, command: { name: string; args: st
       }
       return true;
     }
+    case "remember": {
+      const raw = command.args.trim();
+      if (!raw) {
+        await safeReply(message, "give me something to remember.", logger);
+        return true;
+      }
+      const [first = "", ...rest] = raw.split(/\s+/);
+      let scope: "channel" | "user" = "channel";
+      let fact = raw;
+      if (first === "me" || first === "user") {
+        scope = "user";
+        fact = rest.join(" ");
+      } else if (first === "channel" || first === "server") {
+        fact = rest.join(" ");
+      }
+      if (!fact) {
+        await safeReply(message, "give me something to remember.", logger);
+        return true;
+      }
+      const saved =
+        scope === "user"
+          ? memory.addUserFact(message.author.id, fact)
+          : memory.addChannelFact(message.channelId, fact);
+      await safeReply(message, saved ? `remembered for this ${scope}.` : "i already knew that.", logger);
+      return true;
+    }
+    case "memory": {
+      const stats = memory.stats(message.channelId);
+      const userFacts = memory.userFacts(message.author.id);
+      const tokens = memory
+        .history(message.channelId)
+        .reduce((total, entry) => total + estimateTokens(entry.content), 0);
+      await safeReply(
+        message,
+        [
+          "memory for this channel:",
+          `- active messages: ${stats.activeMessages}`,
+          `- archived messages: ${stats.archivedMessages}`,
+          `- summary: ${stats.summary ? "yes" : "no"}`,
+          `- channel facts: ${stats.channelFacts}`,
+          `- your facts: ${userFacts.length}`,
+          `- active context: ~${tokens} tokens`,
+          `- store: ${config.storePath ?? "in-memory"}`,
+        ].join("\n"),
+        logger,
+      );
+      return true;
+    }
     default:
       return false;
   }
@@ -429,10 +524,23 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       }
     }
 
+    await maybeUpdateSummary(message, deps);
+
     const history = trimHistory(
       filterStaleCapabilityClaims(memory.history(message.channelId)),
       config.historyMaxTokens,
     );
+    const includeUserFacts =
+      config.userMemoryInGuilds || isDM || activeThreads.has(message.channelId);
+    const memoryContext = buildMemoryContext({
+      summary: memory.summary(message.channelId),
+      channelFacts: memory.channelFacts(message.channelId),
+      userFacts: includeUserFacts ? memory.userFacts(message.author.id) : [],
+      retrieved: retrieveArchived(memory.archived(message.channelId), text, config.memoryRetrievalLimit),
+    });
+    const systemContent = `${composeSystemPrompt(config.systemPrompt, config.insultResponse)}${
+      memoryContext ? `\n\n${memoryContext}` : ""
+    }`;
     const userMessageContent: ChatContent =
       inputImages.length > 0
         ? [
@@ -441,13 +549,13 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
           ]
         : userContent;
     const messages: ChatMessage[] = [
-      { role: "system", content: composeSystemPrompt(config.systemPrompt, config.insultResponse) },
+      { role: "system", content: systemContent },
       ...history.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
       { role: "user", content: userMessageContent },
     ];
 
     const model = inputImages.length > 0 ? (config.visionModel ?? config.openrouterModel) : config.openrouterModel;
-    const toolContext: ToolContext = { message, client, activeThreads };
+    const toolContext: ToolContext = { message, client, activeThreads, memory };
     let result: ChatResult = { content: "", model };
 
     try {
@@ -557,9 +665,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
         error: error instanceof Error ? error.message : String(error),
       });
       if (images.length > 0) {
-        const fallback = [extracted.text, ...images.map((image) => image.url)]
-          .filter(Boolean)
-          .join("\n");
+        const fallback = [extracted.text, ...links].filter(Boolean).join("\n");
         try {
           await replyChunks(message, splitMessage(fallback || "couldn't send that image, sorry."), [], config.replyDelayMs);
         } catch {

@@ -2,6 +2,20 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] — 2026-12-15
+
+### Added
+
+- Memory schema v3: archived per-channel history, rolling model-generated summaries, durable channel/user facts, keyword retrieval over archives, and a `!memory` stats command.
+- `!remember <fact>` / `!remember me <fact>` and a `remember_fact` model tool.
+- Config: `HISTORY_ARCHIVE_MAX_MESSAGES`, `MEMORY_SUMMARY`, `MEMORY_SUMMARY_BATCH`, `MEMORY_SUMMARY_MAX_TOKENS`, `MEMORY_RETRIEVAL_LIMIT`, `MEMORY_MAX_FACTS`, `USER_MEMORY_IN_GUILDS`.
+- Outgoing images are downloaded and uploaded as image bytes instead of hotlinked URLs, with content-type and size validation.
+
+### Changed
+
+- Version 2 memory migrates to v3; incompatible versions are archived.
+- Memory context (summary, facts, retrieved older messages) is appended to the system prompt.
+
 ## [0.12.0] — 2026-12-15
 
 ### Added

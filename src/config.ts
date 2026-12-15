@@ -48,6 +48,13 @@ export interface AppConfig {
   maxRetries: number;
   maxHistoryMessages: number;
   historyMaxTokens: number;
+  historyArchiveMaxMessages: number;
+  memorySummary: boolean;
+  memorySummaryBatch: number;
+  memorySummaryMaxTokens: number;
+  memoryRetrievalLimit: number;
+  memoryMaxFacts: number;
+  userMemoryInGuilds: boolean;
   historyTtlMs: number;
   maxChannels: number;
   storePath: string | null;
@@ -230,6 +237,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     maxRetries: intValue(env, "OPENROUTER_MAX_RETRIES", 1, 0, 5),
     maxHistoryMessages: intValue(env, "HISTORY_MAX_MESSAGES", 24, 0, 200),
     historyMaxTokens: intValue(env, "HISTORY_MAX_TOKENS", 6000, 0, 100_000),
+    historyArchiveMaxMessages: intValue(env, "HISTORY_ARCHIVE_MAX_MESSAGES", 500, 0, 5000),
+    memorySummary: boolValue(env, "MEMORY_SUMMARY", true),
+    memorySummaryBatch: intValue(env, "MEMORY_SUMMARY_BATCH", 10, 2, 50),
+    memorySummaryMaxTokens: intValue(env, "MEMORY_SUMMARY_MAX_TOKENS", 300, 64, 1000),
+    memoryRetrievalLimit: intValue(env, "MEMORY_RETRIEVAL_LIMIT", 3, 0, 10),
+    memoryMaxFacts: intValue(env, "MEMORY_MAX_FACTS", 20, 1, 100),
+    userMemoryInGuilds: boolValue(env, "USER_MEMORY_IN_GUILDS", true),
     historyTtlMs: intValue(env, "HISTORY_TTL_MS", 7 * 24 * 60 * 60 * 1000, 0, 365 * 24 * 60 * 60 * 1000),
     maxChannels: intValue(env, "HISTORY_MAX_CHANNELS", 500, 1, 100_000),
     storePath,

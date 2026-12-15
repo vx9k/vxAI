@@ -107,16 +107,29 @@ test("rejects non-html pages and unsafe resolved images", async () => {
   assert.equal(unsafe, null);
 });
 
-test("resolves direct candidates without fetching", async () => {
+test("downloads direct candidates as real image bytes", async () => {
   let calls = 0;
   const images = await resolveImageAttachments(
     [{ url: "https://cdn.example.com/kitty.png", direct: true }],
     1,
     async () => {
       calls += 1;
-      return new Response("");
+      return new Response(new Uint8Array([1, 2, 3, 4]), {
+        headers: { "content-type": "image/png", "content-length": "4" },
+      });
     },
   );
-  assert.deepEqual(images, [{ name: "image-1.png", url: "https://cdn.example.com/kitty.png" }]);
-  assert.equal(calls, 0);
+  assert.equal(calls, 1);
+  assert.equal(images.length, 1);
+  assert.equal(images[0]?.name, "image-1.png");
+  assert.deepEqual([...(images[0]?.data ?? [])], [1, 2, 3, 4]);
+});
+
+test("rejects image responses with the wrong content type", async () => {
+  const images = await resolveImageAttachments(
+    [{ url: "https://cdn.example.com/kitty.png", direct: true }],
+    1,
+    async () => new Response("<html>nope</html>", { headers: { "content-type": "text/html" } }),
+  );
+  assert.deepEqual(images, []);
 });

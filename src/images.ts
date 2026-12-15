@@ -4,7 +4,8 @@ const PAGE_TIMEOUT_MS = 10_000;
 
 export interface ImageAttachment {
   name: string;
-  url: string;
+  filename: string;
+  data: Uint8Array;
 }
 
 export interface ImageCandidate {
@@ -84,13 +85,23 @@ export function isSafeImageUrl(raw: string): boolean {
   return imageExtension(new URL(raw)) !== null;
 }
 
-function attachmentName(raw: string, index: number): string {
-  const url = new URL(raw);
-  return `image-${index}.${imageExtension(url) ?? "jpg"}`;
-}
-
-function attachment(raw: string, index: number): ImageAttachment {
-  return { name: attachmentName(raw, index), url: raw };
+function contentTypeExtension(contentType: string): string | null {
+  const type = contentType.split(";")[0]?.trim().toLowerCase();
+  switch (type) {
+    case "image/png":
+      return "png";
+    case "image/jpeg":
+    case "image/jpg":
+      return "jpg";
+    case "image/gif":
+      return "gif";
+    case "image/webp":
+      return "webp";
+    case "image/avif":
+      return "avif";
+    default:
+      return null;
+  }
 }
 
 /**
@@ -215,6 +226,38 @@ function resolveImageUrl(raw: string, baseUrl: string): string | null {
   }
 }
 
+async function readLimitedBytes(response: Response, maxBytes: number): Promise<Uint8Array | null> {
+  const contentLength = Number(response.headers.get("content-length") ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) return null;
+
+  if (!response.body) {
+    const buffer = new Uint8Array(await response.arrayBuffer());
+    return buffer.byteLength <= maxBytes ? buffer : null;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      size += value.byteLength;
+      if (size > maxBytes) return null;
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore
+    }
+  }
+
+  return new Uint8Array(Buffer.concat(chunks, size));
+}
+
 async function readLimitedText(response: Response, maxBytes: number): Promise<string> {
   const contentLength = Number(response.headers.get("content-length") ?? 0);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) return "";
@@ -280,13 +323,46 @@ export async function resolveImageAttachments(
 
   for (const candidate of candidates) {
     if (images.length >= limit) break;
-    if (candidate.direct) {
-      images.push(attachment(candidate.url, images.length + 1));
-      continue;
-    }
-    const resolved = await resolvePageImage(candidate.url, fetchImpl);
-    if (resolved) images.push(attachment(resolved, images.length + 1));
+    const resolved = candidate.direct ? candidate.url : await resolvePageImage(candidate.url, fetchImpl);
+    if (!resolved || !isSafeImageUrl(resolved)) continue;
+
+    const image = await downloadImage(resolved, images.length + 1, fetchImpl);
+    if (image) images.push(image);
   }
 
   return images;
+}
+
+/** Download image bytes so Fluxer receives a valid attachment instead of a hotlink. */
+export async function downloadImage(
+  url: string,
+  index: number,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = PAGE_TIMEOUT_MS,
+  maxBytes = 10_000_000,
+): Promise<ImageAttachment | null> {
+  if (!isSafeImageUrl(url)) return null;
+
+  try {
+    const response = await fetchImpl(url, {
+      headers: { "user-agent": "vxAI (image attachment fetcher)" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return null;
+
+    const finalUrl = response.url || url;
+    if (!isSafeHttpUrl(finalUrl)) return null;
+
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (!contentType.startsWith("image/")) return null;
+
+    const data = await readLimitedBytes(response, maxBytes);
+    if (!data || data.byteLength === 0) return null;
+
+    const extension = contentTypeExtension(contentType) ?? imageExtension(new URL(finalUrl)) ?? "jpg";
+    const name = `image-${index}.${extension}`;
+    return { name, filename: name, data };
+  } catch {
+    return null;
+  }
 }

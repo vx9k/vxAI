@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Client, Message } from "@fluxerjs/core";
 import { handleMessage, type BotDeps } from "../src/bot.js";
 import type { AppConfig } from "../src/config.js";
-import { resolveImageAttachments } from "../src/images.js";
+import type { ImageAttachment } from "../src/images.js";
 import { KeyedQueue } from "../src/keyed-queue.js";
 import { createLogger } from "../src/logger.js";
 import { ConversationMemory } from "../src/memory.js";
@@ -171,6 +171,13 @@ function createDeps(
     maxRetries: 0,
     maxHistoryMessages: 10,
     historyMaxTokens: 6000,
+    historyArchiveMaxMessages: 500,
+    memorySummary: false,
+    memorySummaryBatch: 10,
+    memorySummaryMaxTokens: 300,
+    memoryRetrievalLimit: 3,
+    memoryMaxFacts: 20,
+    userMemoryInGuilds: true,
     historyTtlMs: 0,
     maxChannels: 10,
     storePath: null,
@@ -230,7 +237,14 @@ function createDeps(
     rateLimiter: new RateLimiter(config.rateLimitPerMinute),
     queue: new KeyedQueue(),
     activeThreads: new Set(),
-    resolveImages: overrides.resolveImages ?? resolveImageAttachments,
+    resolveImages:
+      overrides.resolveImages ??
+      (async (candidates, maxImages) =>
+        candidates.slice(0, maxImages).map((candidate, index): ImageAttachment => {
+          const extension = new URL(candidate.url).pathname.split(".").pop() || "png";
+          const name = `image-${index + 1}.${extension}`;
+          return { name, filename: name, data: new Uint8Array([1, 2, 3]) };
+        })),
   };
 
   const wrappedDeps: BotDeps = {
@@ -673,6 +687,49 @@ test("keeps a single AI paragraph in one message when multi-message is off", asy
   assert.equal(sent[0]?.content, "first\n\nsecond");
 });
 
+test("!remember stores channel and user facts", async () => {
+  const { deps, memory } = createDeps();
+  const channel = createFakeMessage({ content: "!remember my name is alex" });
+  await handleMessage(channel.message, deps);
+  assert.deepEqual(memory.channelFacts("c1"), ["my name is alex"]);
+
+  const user = createFakeMessage({ content: "!remember me likes tea" });
+  await handleMessage(user.message, deps);
+  assert.deepEqual(memory.userFacts("u1"), ["likes tea"]);
+});
+
+test("!memory reports memory and context stats", async () => {
+  const { deps, memory } = createDeps();
+  memory.addChannelFact("c1", "likes cats");
+  const { message, sent } = createFakeMessage({ content: "!memory" });
+  await handleMessage(message, deps);
+  const text = sent[0]?.content ?? "";
+  assert.match(text, /channel facts: 1/);
+  assert.match(text, /active messages/i);
+});
+
+test("updates a rolling summary for archived messages", async () => {
+  let call = 0;
+  const { deps, memory, calls } = createDeps({
+    config: { memorySummary: true, memorySummaryBatch: 2, maxHistoryMessages: 1 },
+    chat: async () => {
+      call += 1;
+      return call === 1
+        ? { content: "summary text", model: "m" }
+        : { content: "reply", model: "m" };
+    },
+  });
+  memory.appendTurn("c1", "[ada]: old one", "old reply one");
+  memory.appendTurn("c1", "[ada]: old two", "old reply two");
+
+  const { message } = createFakeMessage({ content: "new question" });
+  await handleMessage(message, deps);
+
+  assert.equal(memory.summary("c1"), "summary text");
+  assert.equal(calls.length, 2);
+  assert.match(String(calls[1]?.messages[0]?.content), /conversation summary so far/);
+});
+
 test("canned replies are lowercase and emoji-free", async () => {
   const { deps } = createDeps();
   const ping = createFakeMessage({ content: "!ping" });
@@ -742,7 +799,9 @@ test("attaches a direct image URL from the model and strips the marker", async (
   await handleMessage(message, deps);
 
   assert.equal(sent[0]?.content, "found a kitty\nhope you like it");
-  assert.deepEqual(sent[0]?.files, [{ name: "image-1.png", url: "https://cdn.example.com/kitty.png" }]);
+  const files = sent[0]?.files as ImageAttachment[] | undefined;
+  assert.equal(files?.[0]?.name, "image-1.png");
+  assert.equal(files?.[0]?.data.byteLength, 3);
 });
 
 test("uses a short caption when the model only sends an image", async () => {
@@ -754,7 +813,9 @@ test("uses a short caption when the model only sends an image", async () => {
   await handleMessage(message, deps);
 
   assert.equal(sent[0]?.content, "here you go");
-  assert.deepEqual(sent[0]?.files, [{ name: "image-1.jpg", url: "https://cdn.example.com/kitty.jpg" }]);
+  const files = sent[0]?.files as ImageAttachment[] | undefined;
+  assert.equal(files?.[0]?.name, "image-1.jpg");
+  assert.equal(files?.[0]?.data.byteLength, 3);
 });
 
 test("does not attach unsafe or non-image URLs", async () => {
@@ -772,14 +833,18 @@ test("does not attach unsafe or non-image URLs", async () => {
 test("resolves a page URL from the model into an attached image", async () => {
   const { deps } = createDeps({
     chat: async () => ({ content: "here is a cat page\nimage: https://example.com/cats", model: "m" }),
-    resolveImages: async () => [{ name: "image-1.jpg", url: "https://cdn.example.com/cat.jpg" }],
+    resolveImages: async () => [
+      { name: "image-1.jpg", filename: "image-1.jpg", data: new Uint8Array([1, 2, 3]) },
+    ],
   });
   const { message, sent } = createFakeMessage({ content: "find me a kitty" });
 
   await handleMessage(message, deps);
 
   assert.equal(sent[0]?.content, "here is a cat page");
-  assert.deepEqual(sent[0]?.files, [{ name: "image-1.jpg", url: "https://cdn.example.com/cat.jpg" }]);
+  const files = sent[0]?.files as ImageAttachment[] | undefined;
+  assert.equal(files?.[0]?.name, "image-1.jpg");
+  assert.equal(files?.[0]?.data.byteLength, 3);
 });
 
 test("falls back to the link when page image resolution fails", async () => {

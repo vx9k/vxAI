@@ -85,7 +85,7 @@ test("persists and reloads history atomically", async () => {
     await first.close();
 
     const raw = JSON.parse(await readFile(path, "utf8")) as { version: number; channels: Record<string, unknown> };
-    assert.equal(raw.version, 2);
+    assert.equal(raw.version, 3);
     assert.ok(raw.channels.c1);
 
     const second = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
@@ -123,6 +123,77 @@ test("archives old memory versions instead of loading stale capability claims", 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("migrates version 2 memory to version 3", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vxai-memory-"));
+  const path = join(dir, "memory.json");
+
+  try {
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 2,
+        channels: {
+          c1: {
+            updatedAt: 1,
+            messages: [{ role: "user", content: "keep me", ts: 1 }],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const memory = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
+    memory.load();
+    assert.deepEqual(
+      memory.history("c1").map((entry) => entry.content),
+      ["keep me"],
+    );
+    await memory.flush();
+    const raw = JSON.parse(await readFile(path, "utf8")) as { version: number };
+    assert.equal(raw.version, 3);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("archives overflow and tracks pending summary messages", () => {
+  const memory = new ConversationMemory({
+    path: null,
+    maxMessages: 1,
+    maxArchiveMessages: 10,
+    ttlMs: 0,
+    maxChannels: 10,
+  });
+  for (let i = 0; i < 4; i += 1) {
+    memory.add("c1", { role: "user", content: `m${i}`, ts: i + 1 });
+  }
+  assert.deepEqual(
+    memory.history("c1").map((entry) => entry.content),
+    ["m3"],
+  );
+  assert.deepEqual(
+    memory.archived("c1").map((entry) => entry.content),
+    ["m0", "m1", "m2"],
+  );
+  assert.equal(memory.pendingSummary("c1").length, 3);
+
+  memory.setSummary("c1", "they talked about m0-m2", 3);
+  assert.equal(memory.summary("c1"), "they talked about m0-m2");
+  assert.equal(memory.pendingSummary("c1").length, 0);
+});
+
+test("stores channel and user facts, deduplicates, and resets only the channel", () => {
+  const memory = new ConversationMemory({ path: null, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
+  assert.equal(memory.addChannelFact("c1", "likes cats"), true);
+  assert.equal(memory.addChannelFact("c1", "likes cats"), false);
+  assert.equal(memory.addUserFact("u1", "is alex"), true);
+  assert.deepEqual(memory.channelFacts("c1"), ["likes cats"]);
+  assert.deepEqual(memory.userFacts("u1"), ["is alex"]);
+
+  memory.reset("c1");
+  assert.deepEqual(memory.channelFacts("c1"), []);
+  assert.deepEqual(memory.userFacts("u1"), ["is alex"]);
 });
 
 test("recovers from a corrupt memory file", async () => {

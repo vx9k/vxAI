@@ -1,10 +1,12 @@
 import type { Client, Message } from "@fluxerjs/core";
+import type { ConversationMemory } from "./memory.js";
 import type { ChatToolCall, FunctionToolDefinition } from "./openrouter.js";
 
 export interface ToolContext {
   message: Message;
   client: Client;
   activeThreads: Set<string>;
+  memory: ConversationMemory;
 }
 
 function snippet(content: string, limit = 140): string {
@@ -83,6 +85,23 @@ export const TOOL_DEFINITIONS: FunctionToolDefinition[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "remember_fact",
+      description:
+        "Save a durable fact for later. Use scope 'user' for facts about the current person, or 'channel' for facts about this conversation.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "The fact to remember, 1-280 characters." },
+          scope: { type: "string", enum: ["channel", "user"], description: "Where to store the fact." },
+        },
+        required: ["text", "scope"],
+        additionalProperties: false,
+      },
+    },
+  },
 ];
 
 function parseArguments(raw: string): Record<string, unknown> | null {
@@ -148,6 +167,16 @@ export async function executeToolCall(call: ChatToolCall, context: ToolContext):
           // the link is still useful if the welcome message fails
         }
         return `created thread ${thread.toString()}.`;
+      }
+      case "remember_fact": {
+        const text = typeof args.text === "string" ? args.text.trim() : "";
+        if (!text) return "failed: no fact text provided.";
+        const scope = args.scope === "user" ? "user" : "channel";
+        const saved =
+          scope === "user"
+            ? context.memory.addUserFact(context.message.author.id, text)
+            : context.memory.addChannelFact(context.message.channelId, text);
+        return saved ? `remembered for this ${scope}.` : "already knew that.";
       }
       default:
         return `failed: unknown tool ${call.function.name}.`;

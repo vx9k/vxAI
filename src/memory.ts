@@ -14,35 +14,96 @@ export interface StoredMessage {
 interface ChannelRecord {
   updatedAt: number;
   messages: StoredMessage[];
+  archive: StoredMessage[];
+  summary: string | null;
+  summaryThrough: number;
+  facts: string[];
 }
 
-export const MEMORY_VERSION = 2 as const;
+interface UserRecord {
+  updatedAt: number;
+  facts: string[];
+}
 
 interface PersistedFile {
   version: typeof MEMORY_VERSION;
   channels: Record<string, ChannelRecord>;
+  users: Record<string, UserRecord>;
 }
+
+export const MEMORY_VERSION = 3 as const;
 
 export interface MemoryOptions {
   path: string | null;
   maxMessages: number;
+  maxArchiveMessages?: number;
   ttlMs: number;
   maxChannels: number;
+  maxFacts?: number;
+  maxUsers?: number;
   now?: () => number;
   logger?: Logger;
 }
 
+export interface MemoryStats {
+  activeMessages: number;
+  archivedMessages: number;
+  summary: string | null;
+  channelFacts: number;
+  updatedAt: number;
+}
+
+const MAX_FACT_LENGTH = 280;
+
+function normalizeMessages(value: unknown): StoredMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (message): message is StoredMessage =>
+        !!message &&
+        typeof message === "object" &&
+        ((message as StoredMessage).role === "user" || (message as StoredMessage).role === "assistant") &&
+        typeof (message as StoredMessage).content === "string" &&
+        typeof (message as StoredMessage).ts === "number",
+    )
+    .map((message) => ({ role: message.role, content: message.content, ts: message.ts }));
+}
+
+function normalizeFacts(value: unknown, maxFacts: number): string[] {
+  if (!Array.isArray(value)) return [];
+  const facts: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (typeof raw !== "string") continue;
+    const text = raw.trim().replace(/\s+/g, " ").slice(0, MAX_FACT_LENGTH);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    facts.push(text);
+    if (facts.length >= maxFacts) break;
+  }
+  return facts;
+}
+
 /**
- * Per-channel conversation memory with optional JSON persistence.
- * Messages are stored in a single file with atomic writes.
+ * Per-channel conversation memory, rolling summaries, archived history,
+ * durable channel/user facts, and optional JSON persistence.
  */
 export class ConversationMemory {
   private readonly channels = new Map<string, ChannelRecord>();
+  private readonly users = new Map<string, UserRecord>();
   private saveChain: Promise<void> = Promise.resolve();
   private readonly now: () => number;
+  private readonly maxArchiveMessages: number;
+  private readonly maxFacts: number;
+  private readonly maxUsers: number;
 
   constructor(private readonly options: MemoryOptions) {
     this.now = options.now ?? (() => Date.now());
+    this.maxArchiveMessages = Math.max(0, options.maxArchiveMessages ?? 500);
+    this.maxFacts = Math.max(1, options.maxFacts ?? 20);
+    this.maxUsers = Math.max(1, options.maxUsers ?? 1000);
   }
 
   /** Load persisted history from disk (synchronously, at startup). */
@@ -51,52 +112,62 @@ export class ConversationMemory {
     if (!path || !existsSync(path)) return;
 
     try {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<PersistedFile> & { version?: number };
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
       if (!parsed || typeof parsed !== "object" || !parsed.channels || typeof parsed.channels !== "object") {
         throw new Error("invalid memory file shape");
       }
 
-      if (parsed.version !== MEMORY_VERSION) {
-        this.options.logger?.warn("Conversation memory version changed; starting fresh", {
-          path,
-          found: parsed.version ?? "unknown",
-          expected: MEMORY_VERSION,
-        });
-        try {
-          renameSync(path, `${path}.v${parsed.version ?? "unknown"}-${Date.now()}`);
-        } catch {
-          // ignore
-        }
+      const version = typeof parsed.version === "number" ? parsed.version : null;
+      if (version !== MEMORY_VERSION && version !== 2) {
+        this.archiveFile(path, version);
         return;
       }
 
-      for (const [channelId, record] of Object.entries(parsed.channels)) {
+      for (const [channelId, rawRecord] of Object.entries(parsed.channels as Record<string, unknown>)) {
+        const record = rawRecord as Record<string, unknown> | null;
         if (!record || !Array.isArray(record.messages)) continue;
-        const messages = record.messages
-          .filter(
-            (message): message is StoredMessage =>
-              !!message &&
-              (message.role === "user" || message.role === "assistant") &&
-              typeof message.content === "string" &&
-              typeof message.ts === "number",
-          )
-          .map((message) => ({ role: message.role, content: message.content, ts: message.ts }));
-
-        if (messages.length === 0) continue;
+        const messages = normalizeMessages(record.messages);
+        const archive = normalizeMessages(record.archive);
+        const summary = typeof record.summary === "string" ? record.summary : null;
+        const summaryThrough = typeof record.summaryThrough === "number" ? record.summaryThrough : 0;
+        const facts = normalizeFacts(record.facts, this.maxFacts);
+        if (messages.length === 0 && archive.length === 0 && !summary && facts.length === 0) continue;
         this.channels.set(channelId, {
           updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : this.now(),
           messages,
+          archive,
+          summary,
+          summaryThrough,
+          facts,
         });
+      }
+
+      if (version === MEMORY_VERSION && parsed.users && typeof parsed.users === "object") {
+        for (const [userId, rawRecord] of Object.entries(parsed.users as Record<string, unknown>)) {
+          const record = rawRecord as Record<string, unknown> | null;
+          if (!record) continue;
+          const facts = normalizeFacts(record.facts, this.maxFacts);
+          if (facts.length === 0) continue;
+          this.users.set(userId, {
+            updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : this.now(),
+            facts,
+          });
+        }
       }
 
       this.pruneExpired();
       this.enforceChannelLimit();
+      this.enforceUserLimit();
+
+      if (version === 2) {
+        this.options.logger?.info("Migrated conversation memory to version 3", { path });
+        this.queueSave();
+      }
     } catch (error) {
       this.options.logger?.warn("Could not load conversation memory; starting fresh", {
         path,
         error: error instanceof Error ? error.message : String(error),
       });
-      // Preserve the unreadable file instead of overwriting it on the next save.
       try {
         renameSync(path, `${path}.corrupt-${Date.now()}`);
       } catch {
@@ -105,7 +176,7 @@ export class ConversationMemory {
     }
   }
 
-  /** Return a copy of the recent history for a channel, oldest first. */
+  /** Return a copy of the recent active history for a channel, oldest first. */
   history(channelId: string): StoredMessage[] {
     if (this.options.maxMessages <= 0) return [];
     const record = this.channels.get(channelId);
@@ -117,22 +188,109 @@ export class ConversationMemory {
       .map((message) => ({ ...message }));
   }
 
+  /** Archived messages that are no longer in the active window. */
+  archived(channelId: string): StoredMessage[] {
+    const record = this.channels.get(channelId);
+    if (!record) return [];
+    const cutoff = this.cutoff();
+    return record.archive
+      .filter((message) => cutoff === null || message.ts >= cutoff)
+      .map((message) => ({ ...message }));
+  }
+
+  /** Archived messages that have not been folded into the summary yet. */
+  pendingSummary(channelId: string): StoredMessage[] {
+    const record = this.channels.get(channelId);
+    if (!record) return [];
+    return record.archive
+      .filter((message) => message.ts > record.summaryThrough)
+      .map((message) => ({ ...message }));
+  }
+
+  summary(channelId: string): string | null {
+    return this.channels.get(channelId)?.summary ?? null;
+  }
+
+  setSummary(channelId: string, summary: string, throughTs: number): void {
+    const record = this.channels.get(channelId);
+    if (!record) return;
+    const text = summary.trim();
+    if (!text) return;
+    record.summary = text;
+    record.summaryThrough = Math.max(record.summaryThrough, throughTs);
+    record.updatedAt = this.now();
+    this.queueSave();
+  }
+
+  channelFacts(channelId: string): string[] {
+    return [...(this.channels.get(channelId)?.facts ?? [])];
+  }
+
+  userFacts(userId: string): string[] {
+    return [...(this.users.get(userId)?.facts ?? [])];
+  }
+
+  addChannelFact(channelId: string, fact: string): boolean {
+    const text = this.normalizeFact(fact);
+    if (!text) return false;
+    const record = this.ensureChannel(channelId);
+    if (record.facts.some((entry) => entry.toLowerCase() === text.toLowerCase())) return false;
+    record.facts.push(text);
+    if (record.facts.length > this.maxFacts) record.facts.splice(0, record.facts.length - this.maxFacts);
+    record.updatedAt = this.now();
+    this.touchChannel(channelId, record);
+    this.queueSave();
+    return true;
+  }
+
+  addUserFact(userId: string, fact: string): boolean {
+    const text = this.normalizeFact(fact);
+    if (!text) return false;
+    let record = this.users.get(userId);
+    if (!record) {
+      record = { updatedAt: this.now(), facts: [] };
+    }
+    if (record.facts.some((entry) => entry.toLowerCase() === text.toLowerCase())) return false;
+    record.facts.push(text);
+    if (record.facts.length > this.maxFacts) record.facts.splice(0, record.facts.length - this.maxFacts);
+    record.updatedAt = this.now();
+    this.users.delete(userId);
+    this.users.set(userId, record);
+    this.enforceUserLimit();
+    this.queueSave();
+    return true;
+  }
+
+  stats(channelId: string): MemoryStats {
+    const record = this.channels.get(channelId);
+    return {
+      activeMessages: record?.messages.length ?? 0,
+      archivedMessages: record?.archive.length ?? 0,
+      summary: record?.summary ?? null,
+      channelFacts: record?.facts.length ?? 0,
+      updatedAt: record?.updatedAt ?? 0,
+    };
+  }
+
   add(channelId: string, message: StoredMessage): void {
     if (this.options.maxMessages <= 0) return;
 
     const cutoff = this.cutoff();
-    const existing = this.channels.get(channelId);
-    const messages = existing
-      ? existing.messages.filter((entry) => cutoff === null || entry.ts >= cutoff)
-      : [];
+    const record = this.ensureChannel(channelId);
+    record.messages = record.messages.filter((entry) => cutoff === null || entry.ts >= cutoff);
+    record.archive = record.archive.filter((entry) => cutoff === null || entry.ts >= cutoff);
+    record.messages.push({ ...message });
 
-    messages.push({ ...message });
-    if (messages.length > this.options.maxMessages) {
-      messages.splice(0, messages.length - this.options.maxMessages);
+    while (record.messages.length > this.options.maxMessages) {
+      const moved = record.messages.shift();
+      if (moved) record.archive.push(moved);
+    }
+    if (record.archive.length > this.maxArchiveMessages) {
+      record.archive.splice(0, record.archive.length - this.maxArchiveMessages);
     }
 
-    this.channels.delete(channelId);
-    this.channels.set(channelId, { updatedAt: this.now(), messages });
+    record.updatedAt = this.now();
+    this.touchChannel(channelId, record);
     this.enforceChannelLimit();
     this.queueSave();
   }
@@ -143,7 +301,7 @@ export class ConversationMemory {
     this.add(channelId, { role: "assistant", content: assistantContent, ts });
   }
 
-  /** Forget a channel's history. Returns true when something was removed. */
+  /** Forget a channel's messages, archive, summary and channel facts. */
   reset(channelId: string): boolean {
     const removed = this.channels.delete(channelId);
     if (removed) this.queueSave();
@@ -160,6 +318,30 @@ export class ConversationMemory {
     await this.flush();
   }
 
+  private normalizeFact(fact: string): string {
+    return fact.trim().replace(/\s+/g, " ").slice(0, MAX_FACT_LENGTH);
+  }
+
+  private ensureChannel(channelId: string): ChannelRecord {
+    const existing = this.channels.get(channelId);
+    if (existing) return existing;
+    const record: ChannelRecord = {
+      updatedAt: this.now(),
+      messages: [],
+      archive: [],
+      summary: null,
+      summaryThrough: 0,
+      facts: [],
+    };
+    this.channels.set(channelId, record);
+    return record;
+  }
+
+  private touchChannel(channelId: string, record: ChannelRecord): void {
+    this.channels.delete(channelId);
+    this.channels.set(channelId, record);
+  }
+
   private cutoff(): number | null {
     if (this.options.ttlMs <= 0) return null;
     return this.now() - this.options.ttlMs;
@@ -169,18 +351,40 @@ export class ConversationMemory {
     const cutoff = this.cutoff();
     if (cutoff === null) return;
     for (const [channelId, record] of this.channels) {
-      const messages = record.messages.filter((message) => message.ts >= cutoff);
-      if (messages.length === 0) this.channels.delete(channelId);
-      else record.messages = messages;
+      record.messages = record.messages.filter((message) => message.ts >= cutoff);
+      record.archive = record.archive.filter((message) => message.ts >= cutoff);
+      if (record.messages.length === 0 && record.archive.length === 0 && !record.summary && record.facts.length === 0) {
+        this.channels.delete(channelId);
+      }
     }
   }
 
   private enforceChannelLimit(): void {
     while (this.channels.size > this.options.maxChannels) {
-      // Map preserves insertion order, so the first key is the least recently updated.
       const oldest = this.channels.keys().next().value as string | undefined;
       if (oldest === undefined) break;
       this.channels.delete(oldest);
+    }
+  }
+
+  private enforceUserLimit(): void {
+    while (this.users.size > this.maxUsers) {
+      const oldest = this.users.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.users.delete(oldest);
+    }
+  }
+
+  private archiveFile(path: string, version: number | null): void {
+    this.options.logger?.warn("Conversation memory version changed; starting fresh", {
+      path,
+      found: version ?? "unknown",
+      expected: MEMORY_VERSION,
+    });
+    try {
+      renameSync(path, `${path}.v${version ?? "unknown"}-${Date.now()}`);
+    } catch {
+      // ignore
     }
   }
 
@@ -199,10 +403,9 @@ export class ConversationMemory {
   }
 
   private async writeToDisk(path: string): Promise<void> {
-    const payload: PersistedFile = { version: MEMORY_VERSION, channels: {} };
-    for (const [channelId, record] of this.channels) {
-      payload.channels[channelId] = record;
-    }
+    const payload: PersistedFile = { version: MEMORY_VERSION, channels: {}, users: {} };
+    for (const [channelId, record] of this.channels) payload.channels[channelId] = record;
+    for (const [userId, record] of this.users) payload.users[userId] = record;
 
     await mkdir(dirname(path), { recursive: true });
     const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;

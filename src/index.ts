@@ -23,6 +23,8 @@ async function main(): Promise<void> {
   const memory = new ConversationMemory({
     path: config.storePath,
     maxMessages: config.maxHistoryMessages,
+    maxArchiveMessages: config.historyArchiveMaxMessages,
+    maxFacts: config.memoryMaxFacts,
     ttlMs: config.historyTtlMs,
     maxChannels: config.maxChannels,
     logger,
