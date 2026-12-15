@@ -85,7 +85,7 @@ test("persists and reloads history atomically", async () => {
     await first.close();
 
     const raw = JSON.parse(await readFile(path, "utf8")) as { version: number; channels: Record<string, unknown> };
-    assert.equal(raw.version, 1);
+    assert.equal(raw.version, 2);
     assert.ok(raw.channels.c1);
 
     const second = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
@@ -94,6 +94,32 @@ test("persists and reloads history atomically", async () => {
       second.history("c1").map((entry) => entry.content),
       ["[Ada]: remember me", "always"],
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("archives old memory versions instead of loading stale capability claims", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vxai-memory-"));
+  const path = join(dir, "memory.json");
+
+  try {
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        channels: {
+          c1: {
+            updatedAt: 1,
+            messages: [{ role: "assistant", content: "i can't send images", ts: 1 }],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const memory = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
+    memory.load();
+    assert.deepEqual(memory.history("c1"), []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

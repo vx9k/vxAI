@@ -1,6 +1,8 @@
 import { Client, EmbedBuilder, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
 import { formatUptime } from "./format.js";
+import { filterStaleCapabilityClaims } from "./history.js";
+import { splitForChat } from "./messages.js";
 import { composeSystemPrompt } from "./prompt.js";
 import { executeToolCall, TOOL_DEFINITIONS, type ToolContext } from "./tools.js";
 import {
@@ -19,6 +21,7 @@ import {
   escapeRegExp,
   formatUserContent,
   isAllowedScope,
+  isNameAddress,
   parseCommand,
   shouldRespond,
   splitMessage,
@@ -94,7 +97,7 @@ export function helpText(config: AppConfig): string {
   return [
     "**vxai** — your reliable ai companion on fluxer",
     "",
-    "talk to me in dms, or mention me / reply to one of my messages in a server.",
+    "talk to me in dms, mention me, reply to one of my messages, or just say my name.",
     "",
     "**commands**",
     ...commandLines,
@@ -105,11 +108,24 @@ export function helpText(config: AppConfig): string {
   ].join("\n");
 }
 
-async function replyChunks(message: Message, chunks: string[], files: ImageAttachment[] = []): Promise<void> {
+async function replyChunks(
+  message: Message,
+  chunks: string[],
+  files: ImageAttachment[] = [],
+  delayMs = 0,
+): Promise<void> {
   const outgoing = chunks.length > 0 ? chunks : [""];
   let first = true;
   for (const content of outgoing) {
     const attachments = first && files.length > 0 ? { files } : {};
+    if (!first && delayMs > 0) {
+      try {
+        await message.channel?.sendTyping();
+      } catch {
+        // typing is best-effort
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
     if (first) {
       await message.reply({
         content,
@@ -335,6 +351,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   const mentionPattern = new RegExp(`<@!?${escapeRegExp(botUser.id)}>`);
   const mentioned =
     message.mentions.some((user) => user.id === botUser.id) || mentionPattern.test(message.content);
+  const named = config.respondToName && isNameAddress(message.content, config.botName);
   const repliedToBot = message.referencedMessage?.author.id === botUser.id;
 
   const trigger: TriggerInput = {
@@ -342,6 +359,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     guildId: message.guildId,
     channelId: message.channelId,
     mentioned,
+    named,
     repliedToBot,
     respondToAll:
       config.respondToAll ||
@@ -410,7 +428,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       }
     }
 
-    const history = memory.history(message.channelId);
+    const history = filterStaleCapabilityClaims(memory.history(message.channelId));
     const userMessageContent: ChatContent =
       inputImages.length > 0
         ? [
@@ -524,7 +542,11 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     });
 
     try {
-      await replyChunks(message, splitMessage(replyText), images);
+      const replyParts = config.multiMessageReplies
+        ? splitForChat(replyText, config.maxReplyMessages)
+        : [replyText];
+      const chunks = replyParts.flatMap((part) => splitMessage(part));
+      await replyChunks(message, chunks, images, config.replyDelayMs);
     } catch (error) {
       logger.warn("Could not send reply", {
         channelId: message.channelId,
@@ -535,7 +557,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
           .filter(Boolean)
           .join("\n");
         try {
-          await replyChunks(message, splitMessage(fallback || "couldn't send that image, sorry."));
+          await replyChunks(message, splitMessage(fallback || "couldn't send that image, sorry."), [], config.replyDelayMs);
         } catch {
           // best effort; the original error is already logged
         }

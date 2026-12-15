@@ -26,6 +26,11 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.maxHistoryMessages, 24);
   assert.equal(config.storePath, "data/memory.json");
   assert.equal(config.prefix, "!");
+  assert.equal(config.botName, "vxai");
+  assert.equal(config.respondToName, true);
+  assert.equal(config.multiMessageReplies, true);
+  assert.equal(config.maxReplyMessages, 3);
+  assert.equal(config.replyDelayMs, 700);
   assert.equal(config.respondToAll, false);
   assert.equal(config.respondToBridgedMessages, false);
   assert.equal(config.bridgeRespondToAll, false);
@@ -55,6 +60,11 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
     HISTORY_TTL_MS: "0",
     STORE_PATH: "none",
     BOT_PREFIX: "/",
+    BOT_NAME: "helper",
+    RESPOND_TO_NAME: "false",
+    MULTI_MESSAGE_REPLIES: "false",
+    MAX_REPLY_MESSAGES: "2",
+    REPLY_DELAY_MS: "0",
     RESPOND_TO_ALL: "yes",
     ALLOWED_GUILD_IDS: "g1, g2 ,, ",
     ALLOWED_CHANNEL_IDS: "c1,c2",
@@ -81,6 +91,11 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
   assert.equal(config.historyTtlMs, 0);
   assert.equal(config.storePath, null);
   assert.equal(config.prefix, "/");
+  assert.equal(config.botName, "helper");
+  assert.equal(config.respondToName, false);
+  assert.equal(config.multiMessageReplies, false);
+  assert.equal(config.maxReplyMessages, 2);
+  assert.equal(config.replyDelayMs, 0);
   assert.equal(config.respondToAll, true);
   assert.deepEqual([...config.allowedGuildIds], ["g1", "g2"]);
   assert.deepEqual([...config.allowedChannelIds], ["c1", "c2"]);
@@ -114,6 +129,9 @@ test("rejects invalid values without echoing secrets", () => {
   );
   assert.throws(() => loadConfig({ ...baseEnv, OPENROUTER_TEMPERATURE: "3" }), /OPENROUTER_TEMPERATURE/);
   assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_ALL: "maybe" }), /RESPOND_TO_ALL/);
+  assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_NAME: "maybe" }), /RESPOND_TO_NAME/);
+  assert.throws(() => loadConfig({ ...baseEnv, MAX_REPLY_MESSAGES: "9" }), /MAX_REPLY_MESSAGES/);
+  assert.throws(() => loadConfig({ ...baseEnv, REPLY_DELAY_MS: "-1" }), /REPLY_DELAY_MS/);
   assert.throws(() => loadConfig({ ...baseEnv, LOG_LEVEL: "verbose" }), /LOG_LEVEL/);
   assert.throws(() => loadConfig({ ...baseEnv, RATE_LIMIT_PER_MINUTE: "-1" }), /RATE_LIMIT_PER_MINUTE/);
   assert.throws(() => loadConfig({ ...baseEnv, BOT_STATUS: "sleeping" }), /BOT_STATUS/);

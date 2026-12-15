@@ -16,8 +16,10 @@ interface ChannelRecord {
   messages: StoredMessage[];
 }
 
+export const MEMORY_VERSION = 2 as const;
+
 interface PersistedFile {
-  version: 1;
+  version: typeof MEMORY_VERSION;
   channels: Record<string, ChannelRecord>;
 }
 
@@ -49,9 +51,23 @@ export class ConversationMemory {
     if (!path || !existsSync(path)) return;
 
     try {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<PersistedFile>;
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<PersistedFile> & { version?: number };
       if (!parsed || typeof parsed !== "object" || !parsed.channels || typeof parsed.channels !== "object") {
         throw new Error("invalid memory file shape");
+      }
+
+      if (parsed.version !== MEMORY_VERSION) {
+        this.options.logger?.warn("Conversation memory version changed; starting fresh", {
+          path,
+          found: parsed.version ?? "unknown",
+          expected: MEMORY_VERSION,
+        });
+        try {
+          renameSync(path, `${path}.v${parsed.version ?? "unknown"}-${Date.now()}`);
+        } catch {
+          // ignore
+        }
+        return;
       }
 
       for (const [channelId, record] of Object.entries(parsed.channels)) {
@@ -183,7 +199,7 @@ export class ConversationMemory {
   }
 
   private async writeToDisk(path: string): Promise<void> {
-    const payload: PersistedFile = { version: 1, channels: {} };
+    const payload: PersistedFile = { version: MEMORY_VERSION, channels: {} };
     for (const [channelId, record] of this.channels) {
       payload.channels[channelId] = record;
     }

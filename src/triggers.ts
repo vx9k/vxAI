@@ -8,6 +8,7 @@ export interface TriggerInput {
   guildId: string | null;
   channelId: string;
   mentioned: boolean;
+  named: boolean;
   repliedToBot: boolean;
   respondToAll: boolean;
   allowedGuildIds: ReadonlySet<string>;
@@ -34,7 +35,39 @@ export function isAllowedScope(input: TriggerInput): boolean {
 export function shouldRespond(input: TriggerInput): boolean {
   if (!isAllowedScope(input)) return false;
   if (input.isDM) return true;
-  return input.respondToAll || input.mentioned || input.repliedToBot;
+  return input.respondToAll || input.mentioned || input.named || input.repliedToBot;
+}
+
+/**
+ * Detect a message that addresses the bot by name in normal text.
+ * Only clear vocatives trigger: greetings, a name at the start with punctuation,
+ * or a name followed by a second-person/question word.
+ */
+export function isNameAddress(content: string, name: string): boolean {
+  const normalizedName = name.trim().toLowerCase();
+  if (!normalizedName) return false;
+
+  const cleaned = content
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]*`/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .toLowerCase();
+
+  if (cleaned.trim() === normalizedName) return true;
+
+  const n = escapeRegExp(normalizedName);
+  const left = "(?:^|[^a-z0-9_])";
+  const right = "(?=$|[^a-z0-9_])";
+  const nameWord = new RegExp(`${left}${n}${right}`);
+  if (!nameWord.test(cleaned)) return false;
+
+  const greeting = new RegExp(`${left}(?:hey|hi|hello|yo|sup|oi|ok|okay)[\\s,]+${n}${right}`);
+  const startVocative = new RegExp(`^\\s*${n}\\s*[,:?!]`);
+  const followedByQuestion = new RegExp(
+    `${left}${n}[\\s,]+(?:you|are|can|could|do|did|will|would|what|how|why|where|who|there|up)${right}`,
+  );
+
+  return greeting.test(cleaned) || startVocative.test(cleaned) || followedByQuestion.test(cleaned);
 }
 
 /** Parse a prefix command like `!reset` into name and arguments. */

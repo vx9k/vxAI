@@ -4,8 +4,12 @@ import { composeSystemPrompt } from "../src/prompt.js";
 
 const base = "you are vxai, a reliable companion.";
 
-test("off leaves the base prompt untouched", () => {
-  assert.equal(composeSystemPrompt(base, "off"), base);
+test("off keeps the base prompt and adds current capabilities", () => {
+  const prompt = composeSystemPrompt(base, "off");
+  assert.ok(prompt.startsWith(base));
+  assert.match(prompt, /current capabilities/i);
+  assert.match(prompt, /image: https:\/\//);
+  assert.match(prompt, /ignore it/i);
 });
 
 test("sassy allows dry comebacks but not profanity", () => {

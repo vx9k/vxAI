@@ -51,6 +51,11 @@ export interface AppConfig {
   maxChannels: number;
   storePath: string | null;
   prefix: string;
+  botName: string;
+  respondToName: boolean;
+  multiMessageReplies: boolean;
+  maxReplyMessages: number;
+  replyDelayMs: number;
   respondToAll: boolean;
   respondToBridgedMessages: boolean;
   bridgeRespondToAll: boolean;
@@ -227,6 +232,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     maxChannels: intValue(env, "HISTORY_MAX_CHANNELS", 500, 1, 100_000),
     storePath,
     prefix: optional(env, "BOT_PREFIX") ?? "!",
+    botName: optional(env, "BOT_NAME") ?? "vxai",
+    respondToName: boolValue(env, "RESPOND_TO_NAME", true),
+    multiMessageReplies: boolValue(env, "MULTI_MESSAGE_REPLIES", true),
+    maxReplyMessages: intValue(env, "MAX_REPLY_MESSAGES", 3, 1, 5),
+    replyDelayMs: intValue(env, "REPLY_DELAY_MS", 700, 0, 5000),
     respondToAll: boolValue(env, "RESPOND_TO_ALL", false),
     respondToBridgedMessages: boolValue(env, "RESPOND_TO_BRIDGED_MESSAGES", false),
     bridgeRespondToAll: boolValue(env, "BRIDGE_RESPOND_TO_ALL", false),

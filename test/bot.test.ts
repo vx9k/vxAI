@@ -174,6 +174,11 @@ function createDeps(
     maxChannels: 10,
     storePath: null,
     prefix: "!",
+    botName: "vxai",
+    respondToName: true,
+    multiMessageReplies: true,
+    maxReplyMessages: 3,
+    replyDelayMs: 0,
     respondToAll: false,
     respondToBridgedMessages: false,
     bridgeRespondToAll: false,
@@ -314,10 +319,11 @@ test("replies in DMs and remembers the turn", async () => {
   await handleMessage(message, deps);
 
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]?.messages, [
-    { role: "system", content: "You are vxAI." },
-    { role: "user", content: "[ada]: hello vxAI" },
-  ]);
+  const system = calls[0]?.messages[0];
+  assert.equal(system?.role, "system");
+  assert.ok(String(system?.content).startsWith("You are vxAI."));
+  assert.match(String(system?.content), /current capabilities/i);
+  assert.deepEqual(calls[0]?.messages.slice(1), [{ role: "user", content: "[ada]: hello vxAI" }]);
   assert.equal(calls[0]?.sessionId, "c1");
   assert.deepEqual(calls[0]?.reasoning, { effort: "low", exclude: true });
   assert.deepEqual(calls[0]?.serverTools, {
@@ -363,6 +369,21 @@ test("ignores unmentioned guild messages but answers mentions and replies", asyn
   });
   await handleMessage(replied.message, deps);
   assert.equal(calls.length, 2);
+});
+
+test("responds when addressed by name in plain text", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({
+    guildId: "g1",
+    content: "hey vxai, you there?",
+    mentions: [],
+  });
+  await handleMessage(message, deps);
+  assert.equal(calls.length, 1);
+
+  const accidental = createFakeMessage({ guildId: "g1", content: "vxai is a bot", mentions: [] });
+  await handleMessage(accidental.message, deps);
+  assert.equal(calls.length, 1);
 });
 
 test("responds to all messages when configured", async () => {
@@ -599,6 +620,45 @@ test("lets the model execute Fluxer tools and then answer", async () => {
   const second = calls[1]?.messages;
   assert.ok(second?.some((entry) => entry.role === "assistant" && entry.tool_calls?.length === 1));
   assert.ok(second?.some((entry) => entry.role === "tool" && entry.tool_call_id === "call_1"));
+});
+
+test("does not send stale capability denials from memory", async () => {
+  const { deps, memory, calls } = createDeps();
+  memory.appendTurn("c1", "[ada]: can you see images?", "i can't view images or send them.");
+  const { message } = createFakeMessage({ content: "can you now?" });
+
+  await handleMessage(message, deps);
+
+  const content = calls[0]?.messages.map((entry) => String(entry.content ?? "")).join("\n") ?? "";
+  assert.doesNotMatch(content, /can't view images/i);
+  assert.match(content, /current capabilities/i);
+});
+
+test("splits an AI reply into separate chat messages", async () => {
+  const { deps } = createDeps({
+    chat: async () => ({ content: "first thought\n\nsecond thought", model: "m" }),
+  });
+  const { message, sent } = createFakeMessage({ content: "hi" });
+
+  await handleMessage(message, deps);
+
+  assert.deepEqual(
+    sent.map((entry) => entry.content),
+    ["first thought", "second thought"],
+  );
+});
+
+test("keeps a single AI paragraph in one message when multi-message is off", async () => {
+  const { deps } = createDeps({
+    config: { multiMessageReplies: false },
+    chat: async () => ({ content: "first\n\nsecond", model: "m" }),
+  });
+  const { message, sent } = createFakeMessage({ content: "hi" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.content, "first\n\nsecond");
 });
 
 test("canned replies are lowercase and emoji-free", async () => {

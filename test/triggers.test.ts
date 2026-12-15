@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   clipInput,
+  isNameAddress,
   formatUserContent,
   isAllowedScope,
   parseCommand,
@@ -17,6 +18,7 @@ function baseInput(overrides: Partial<TriggerInput> = {}): TriggerInput {
     guildId: "g1",
     channelId: "c1",
     mentioned: false,
+    named: false,
     repliedToBot: false,
     respondToAll: false,
     allowedGuildIds: new Set(),
@@ -53,6 +55,24 @@ test("shouldRespond applies DM, mention, reply and allowlist rules", () => {
   assert.equal(shouldRespond(baseInput({ mentioned: true, allowedGuildIds: new Set(["g2"]) })), false);
   assert.equal(shouldRespond(baseInput({ mentioned: true, allowedChannelIds: new Set(["c2"]) })), false);
   assert.equal(shouldRespond(baseInput({ isDM: true, allowedChannelIds: new Set(["c2"]) })), false);
+});
+
+test("isNameAddress only triggers on clear vocatives", () => {
+  assert.equal(isNameAddress("vxai", "vxai"), true);
+  assert.equal(isNameAddress("  vxai?  ", "vxai"), true);
+  assert.equal(isNameAddress("hey vxai, you there?", "vxai"), true);
+  assert.equal(isNameAddress("vxai, you there?", "vxai"), true);
+  assert.equal(isNameAddress("vxai you there?", "vxai"), true);
+  assert.equal(isNameAddress("hello VXAI", "vxai"), true);
+  assert.equal(isNameAddress("vxai is a bot", "vxai"), false);
+  assert.equal(isNameAddress("i like vxai", "vxai"), false);
+  assert.equal(isNameAddress("`vxai` is in code", "vxai"), false);
+  assert.equal(isNameAddress("https://example.com/vxai", "vxai"), false);
+  assert.equal(isNameAddress("hey there", "vxai"), false);
+});
+
+test("shouldRespond treats an addressed name as a trigger", () => {
+  assert.equal(shouldRespond(baseInput({ named: true })), true);
 });
 
 test("isAllowedScope ignores guild allowlist for DMs", () => {

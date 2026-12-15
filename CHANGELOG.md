@@ -2,6 +2,19 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] — 2026-12-15
+
+### Added
+
+- Text name triggers: bare `vxai`, greetings like “hey vxai”, and clear vocatives such as “vxai, you there?”. `BOT_NAME` and `RESPOND_TO_NAME` control it.
+- Multi-message natural replies split at blank lines, with a typing pause between messages (`MULTI_MESSAGE_REPLIES`, `MAX_REPLY_MESSAGES`, `REPLY_DELAY_MS`).
+- Current-capabilities block appended to every system prompt, covering vision/OCR, outgoing images, tool actions and multi-message behavior.
+
+### Changed
+
+- Conversation memory schema moved to version 2; older memory files are archived and rebuilt.
+- Stale assistant denials about not being able to see/send images are filtered from history.
+
 ## [0.10.0] — 2026-12-15
 
 ### Added

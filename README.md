@@ -12,7 +12,8 @@ Licensed under [AGPL-3.0-or-later](LICENSE).
 - 🖼️ **Sends images directly** — when the model finds a good image URL or a page with a main image, the bot attaches the image to the Fluxer reply instead of just linking it
 - 👁️ **Image recognition + OCR** — attached images and images in replied-to messages are passed to the vision model; ask what’s in them or ask it to read the text
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
-- 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
+- 💬 **Natural triggers** — DMs, `@mentions`, replies, and clear name vocatives like “hey vxai, you there?”; optional `RESPOND_TO_ALL`
+- 💬 **Multi-message replies** — naturally splits longer answers into a few short messages with a typing pause
 - 🌉 **Bridge-aware** — can optionally answer Discord→Fluxer messages relayed through webhooks (Bifröst/Fluxcord)
 - 🧰 **Fluxer API features** — threads, pins, reactions, embeds, message search, presence, and typing indicators
 - 🔀 **Any OpenRouter model** — change `OPENROUTER_MODEL`, thinking effort and server tools, with retries, timeouts, and optional attribution headers
@@ -94,7 +95,7 @@ History is persisted in `./data` on the host.
 ## Talking to vxAI
 
 - **Direct messages** — every message gets a reply.
-- **Servers** — mention the bot or reply to one of its messages. Set `RESPOND_TO_ALL=true` if you want it to answer every message it can see.
+- **Servers** — mention the bot, reply to one of its messages, or address it by name (“hey vxai, you there?”). Set `RESPOND_TO_ALL=true` if you want it to answer every message it can see.
 - **Commands** — work in DMs and allowlisted server channels without mentioning the bot:
 
 | Command | Description |
@@ -110,6 +111,12 @@ History is persisted in `./data` on the host.
 | `!search <query>` (also `!recall`) | Search recent messages through Fluxer's search API |
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
+
+Name triggers are deliberately conservative: a bare `vxai`, a greeting such as “hey vxai”, a name at the start with punctuation, or a name followed by a question/second-person word. Ordinary mentions like “vxai is a bot” do not trigger. Change `BOT_NAME` or set `RESPOND_TO_NAME=false` if you want this off.
+
+### Memory and capabilities
+
+Conversation history is stored per channel and filtered before each request. Assistant messages that claim the bot cannot see/send images are dropped, and every system prompt includes a current-capabilities block: image vision, OCR, outgoing image attachments, reactions, pins, search and threads. Older memory files (schema version 1) are archived and rebuilt under the current version so stale denials do not stick around.
 
 ### Images and OCR
 
@@ -207,6 +214,11 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `HISTORY_MAX_CHANNELS` | | `500` | Max channels retained in memory |
 | `STORE_PATH` | | `data/memory.json` | Persistence file; `none`/empty = in-memory only |
 | `BOT_PREFIX` | | `!` | Command prefix |
+| `BOT_NAME` | | `vxai` | Name used for text triggers |
+| `RESPOND_TO_NAME` | | `true` | Respond to clear name vocatives |
+| `MULTI_MESSAGE_REPLIES` | | `true` | Split replies at blank lines into separate messages |
+| `MAX_REPLY_MESSAGES` | | `3` | Max natural messages per reply (`1`–`5`) |
+| `REPLY_DELAY_MS` | | `700` | Typing pause between those messages |
 | `RESPOND_TO_ALL` | | `false` | Reply to every visible guild message |
 | `RESPOND_TO_BRIDGED_MESSAGES` | | `false` | Answer Discord→Fluxer messages relayed as webhooks |
 | `BRIDGE_RESPOND_TO_ALL` | | `false` | Answer every bridged message, not just triggers |
