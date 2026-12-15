@@ -24,15 +24,25 @@ interface FakeMessageOptions {
 }
 
 function createFakeMessage(options: FakeMessageOptions = {}) {
-  const sent: Array<{ kind: "reply" | "send"; content: string; allowedMentions?: unknown }> = [];
+  const sent: Array<{
+    kind: "reply" | "send";
+    content: string;
+    allowedMentions?: unknown;
+    files?: unknown;
+  }> = [];
   let typingCount = 0;
 
   const channel = {
     sendTyping: async () => {
       typingCount += 1;
     },
-    send: async (payload: { content: string; allowedMentions?: unknown }) => {
-      sent.push({ kind: "send", content: payload.content, allowedMentions: payload.allowedMentions });
+    send: async (payload: { content: string; allowedMentions?: unknown; files?: unknown }) => {
+      sent.push({
+        kind: "send",
+        content: payload.content,
+        allowedMentions: payload.allowedMentions,
+        files: payload.files,
+      });
       return {};
     },
   };
@@ -55,12 +65,22 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
     webhookId: options.webhookId ?? null,
     attachments: { size: options.attachmentCount ?? 0 },
     channel,
-    reply: async (payload: { content: string; allowedMentions?: unknown }) => {
-      sent.push({ kind: "reply", content: payload.content, allowedMentions: payload.allowedMentions });
+    reply: async (payload: { content: string; allowedMentions?: unknown; files?: unknown }) => {
+      sent.push({
+        kind: "reply",
+        content: payload.content,
+        allowedMentions: payload.allowedMentions,
+        files: payload.files,
+      });
       return {};
     },
-    send: async (payload: { content: string; allowedMentions?: unknown }) => {
-      sent.push({ kind: "send", content: payload.content, allowedMentions: payload.allowedMentions });
+    send: async (payload: { content: string; allowedMentions?: unknown; files?: unknown }) => {
+      sent.push({
+        kind: "send",
+        content: payload.content,
+        allowedMentions: payload.allowedMentions,
+        files: payload.files,
+      });
       return {};
     },
   };
@@ -173,6 +193,7 @@ test("replies in DMs and remembers the turn", async () => {
   });
   assert.equal(sent[0]?.kind, "reply");
   assert.equal(sent[0]?.content, "Hi there!");
+  assert.equal(sent[0]?.files, undefined);
   assert.deepEqual(sent[0]?.allowedMentions, { parse: [], repliedUser: false });
   assert.equal(typingCount(), 1);
 
@@ -304,6 +325,45 @@ test("can disable reasoning when OPENROUTER_REASONING_EFFORT is off", async () =
   await handleMessage(message, deps);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.reasoning, null);
+});
+
+test("attaches a direct image URL from the model and strips the marker", async () => {
+  const { deps } = createDeps({
+    chat: async () => ({
+      content: "found a kitty\nimage: https://cdn.example.com/kitty.png\nhope you like it",
+      model: "deepseek/deepseek-v4.1-flash",
+    }),
+  });
+  const { message, sent } = createFakeMessage({ content: "send me a kitty" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(sent[0]?.content, "found a kitty\nhope you like it");
+  assert.deepEqual(sent[0]?.files, [{ name: "image-1.png", url: "https://cdn.example.com/kitty.png" }]);
+});
+
+test("uses a short caption when the model only sends an image", async () => {
+  const { deps } = createDeps({
+    chat: async () => ({ content: "image: https://cdn.example.com/kitty.jpg", model: "m" }),
+  });
+  const { message, sent } = createFakeMessage({ content: "kitty please" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(sent[0]?.content, "here you go");
+  assert.deepEqual(sent[0]?.files, [{ name: "image-1.jpg", url: "https://cdn.example.com/kitty.jpg" }]);
+});
+
+test("does not attach unsafe or non-image URLs", async () => {
+  const { deps } = createDeps({
+    chat: async () => ({ content: "image: https://127.0.0.1/private.png", model: "m" }),
+  });
+  const { message, sent } = createFakeMessage({ content: "send me that" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(sent[0]?.files, undefined);
+  assert.match(sent[0]?.content ?? "", /127\.0\.0\.1/);
 });
 
 test("can disable server tools with an empty config", async () => {

@@ -9,6 +9,7 @@ Licensed under [AGPL-3.0-or-later](LICENSE).
 - 🤖 **Reliable AI companion** — clear, honest and genuinely helpful, with all-lowercase replies, zero emojis and no corporate ai-slop; occasional kaomoji when something is cool
 - 🐋 **DeepSeek on low thinking mode** — defaults to `deepseek/deepseek-v4.1-flash` with OpenRouter `reasoning: { effort: "low" }`
 - 🌐 **Web-aware** — OpenRouter server tools for web search and datetime by default, with optional web fetch
+- 🖼️ **Sends images directly** — when the model finds a safe direct image URL, the bot attaches it to the Fluxer reply instead of just linking it
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
 - 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
 - 🔀 **Any OpenRouter model** — change `OPENROUTER_MODEL`, thinking effort and server tools, with retries, timeouts, and optional attribution headers
@@ -35,6 +36,8 @@ Fluxer Gateway (WebSocket) ──▶ @fluxerjs/core ──▶ src/bot.ts
 Conversation memory is stored per channel in `data/memory.json` by default (configurable, or disable persistence with `STORE_PATH=none`). Each request sends the system prompt, the recent history for that channel, and the new user message. User messages are labelled with the speaker's display name so multi-user channels stay understandable.
 
 By default requests go to `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`: DeepSeek thinks a little before replying, and the reasoning text is hidden so only the answer is posted. Requests also include OpenRouter server tools for web search and current date/time, so the bot can ground time-sensitive answers without extra code. The default persona is a reliable, thoughtful companion: lowercase only, no emojis, no corporate ai-slop, honest about uncertainty, and careful with health, safety, money, legal and emergency topics.
+
+When a user asks for a picture, the model can include a direct image URL as `image: https://…` on its own line. vxAI validates that the URL is HTTPS, on a public host, and ends in an image extension (`jpg`, `jpeg`, `png`, `gif`, `webp`, `avif`), then attaches it to the Fluxer reply. It does **not** generate images.
 
 ## Quick start
 
@@ -152,9 +155,9 @@ vxAI uses OpenRouter's [server tools](https://openrouter.ai/docs/guides/features
 
 - **`web_search`** (default) — the model can search the web when it needs current information, with configurable result/search caps. Search calls cost extra OpenRouter credits (for example, Exa auto search is about $0.007/request plus tokens).
 - **`datetime`** (default) — gives the model the current date and time. Free and local to OpenRouter.
-- **`web_fetch`** (opt-in) — lets the model fetch a URL when that would help. Add it to `OPENROUTER_SERVER_TOOLS` if you want it.
+- **`web_fetch`** (opt-in) — lets the model fetch a URL when that would help. Add it to `OPENROUTER_SERVER_TOOLS` if you want it, especially when you want the bot to find direct image URLs from a page.
 
-Set `OPENROUTER_SERVER_TOOLS=none` to turn server tools off entirely, and use `OPENROUTER_MAX_TOOL_CALLS` / `OPENROUTER_WEB_SEARCH_MAX_USES` to bound cost. Other OpenRouter features such as model fallbacks, provider routing, response healing and image generation can be added the same way if you need them.
+Set `OPENROUTER_SERVER_TOOLS=none` to turn server tools off entirely, and use `OPENROUTER_MAX_TOOL_CALLS` / `OPENROUTER_WEB_SEARCH_MAX_USES` to bound cost. Image generation is intentionally not enabled; vxAI only attaches images that already exist at direct URLs. Other OpenRouter features such as model fallbacks, provider routing and response healing can be added the same way if you need them.
 
 ## Development
 
@@ -205,6 +208,7 @@ See [AGENTS.md](AGENTS.md) for contributor and AI-agent guidelines, [CONTRIBUTIN
 - Logs never include credentials; startup errors only print the variable name / safe message.
 - Bot replies disable mention parsing and reply pings to prevent mention abuse.
 - With `web_search` or `web_fetch` enabled, search queries and URLs go through OpenRouter to its search/fetch backends; disable with `OPENROUTER_SERVER_TOOLS=none` if that is not acceptable.
+- Image attachments are only created for HTTPS URLs on public hosts that end in a known image extension. Private, localhost and non-image URLs are ignored. Fluxer fetches the attachment URL.
 - If you believe you found a vulnerability, please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## License

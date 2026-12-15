@@ -108,6 +108,8 @@ test("default companion prompt is reliable, lowercase, anti-corporate-slop and k
   assert.match(prompt, /honest about uncertainty/);
   assert.match(prompt, /kaomoji/);
   assert.match(prompt, /lowercase/);
+  assert.match(prompt, /image: https:\/\//);
+  assert.match(prompt, /cannot generate images/);
   assert.doesNotMatch(prompt, /ducks|socks/);
 });
 

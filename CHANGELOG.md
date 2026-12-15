@@ -2,6 +2,15 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] — 2026-12-15
+
+### Added
+
+- Direct image attachments: when the model finds a safe direct image URL, vxAI attaches it to the Fluxer reply via `image: <url>`.
+- URL validation for attachments (HTTPS only, public host, known image extension, no credentials).
+- Prompt and help text now explain that the bot can send existing images, but cannot generate them.
+- Tests for image extraction, unsafe URL rejection, markdown images and attachment replies.
+
 ## [0.3.0] — 2026-12-15
 
 ### Added

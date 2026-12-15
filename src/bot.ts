@@ -1,5 +1,6 @@
 import { Client, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
+import { extractImages, type ImageAttachment } from "./images.js";
 import type { KeyedQueue } from "./keyed-queue.js";
 import type { Logger } from "./logger.js";
 import type { ConversationMemory } from "./memory.js";
@@ -59,18 +60,21 @@ export function helpText(config: AppConfig): string {
     `\`${p}ping\` — check that i'm alive`,
     `\`${p}model\` — show the current openrouter model`,
     "",
+    "ask me for a picture and i'll send one if i can find a good direct image link.",
     `powered by openrouter with deepseek on low thinking (\`${config.openrouterModel}\`).`,
   ].join("\n");
 }
 
-async function replyChunks(message: Message, chunks: string[]): Promise<void> {
+async function replyChunks(message: Message, chunks: string[], files: ImageAttachment[] = []): Promise<void> {
+  const outgoing = chunks.length > 0 ? chunks : [""];
   let first = true;
-  for (const content of chunks) {
-    if (!content) continue;
+  for (const content of outgoing) {
+    const attachments = first && files.length > 0 ? { files } : {};
     if (first) {
       await message.reply({
         content,
         allowedMentions: { parse: [], repliedUser: false },
+        ...attachments,
       });
       first = false;
       continue;
@@ -226,21 +230,35 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       return;
     }
 
-    memory.appendTurn(message.channelId, userContent, result.content);
+    const extracted = extractImages(result.content);
+    const replyText = extracted.text || (extracted.images.length > 0 ? "here you go" : result.content);
+
+    memory.appendTurn(message.channelId, userContent, extracted.text || "[sent an image]");
     logger.debug("Replied", {
       channelId: message.channelId,
       model: result.model,
+      images: extracted.images.length,
       promptTokens: result.usage?.promptTokens,
       completionTokens: result.usage?.completionTokens,
     });
 
     try {
-      await replyChunks(message, splitMessage(result.content));
+      await replyChunks(message, splitMessage(replyText), extracted.images);
     } catch (error) {
       logger.warn("Could not send reply", {
         channelId: message.channelId,
         error: error instanceof Error ? error.message : String(error),
       });
+      if (extracted.images.length > 0) {
+        const fallback = [extracted.text, ...extracted.images.map((image) => image.url)]
+          .filter(Boolean)
+          .join("\n");
+        try {
+          await replyChunks(message, splitMessage(fallback || "couldn't send that image, sorry."));
+        } catch {
+          // best effort; the original error is already logged
+        }
+      }
     }
   });
 }
