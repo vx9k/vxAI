@@ -35,6 +35,9 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.botStatus, "online");
   assert.equal(config.botActivity, null);
   assert.equal(config.insultResponse, "sassy");
+  assert.equal(config.maxInputImages, 2);
+  assert.equal(config.maxInputImageBytes, 10_000_000);
+  assert.equal(config.visionModel, null);
   assert.equal(config.fluxerInstanceOrigin, null);
 });
 
@@ -61,6 +64,9 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
     BOT_STATUS: "idle",
     BOT_ACTIVITY: "thinking about cats",
     INSULT_RESPONSE: "profane",
+    MAX_INPUT_IMAGES: "1",
+    MAX_INPUT_IMAGE_BYTES: "2000000",
+    OPENROUTER_VISION_MODEL: "deepseek/deepseek-v4-flash-vision-exp",
     FLUXER_INSTANCE_ORIGIN: "https://chat.example.com",
   });
 
@@ -84,6 +90,9 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
   assert.equal(config.botStatus, "idle");
   assert.equal(config.botActivity, "thinking about cats");
   assert.equal(config.insultResponse, "profane");
+  assert.equal(config.maxInputImages, 1);
+  assert.equal(config.maxInputImageBytes, 2_000_000);
+  assert.equal(config.visionModel, "deepseek/deepseek-v4-flash-vision-exp");
   assert.equal(config.fluxerInstanceOrigin, "https://chat.example.com");
 });
 
@@ -109,6 +118,8 @@ test("rejects invalid values without echoing secrets", () => {
   assert.throws(() => loadConfig({ ...baseEnv, RATE_LIMIT_PER_MINUTE: "-1" }), /RATE_LIMIT_PER_MINUTE/);
   assert.throws(() => loadConfig({ ...baseEnv, BOT_STATUS: "sleeping" }), /BOT_STATUS/);
   assert.throws(() => loadConfig({ ...baseEnv, INSULT_RESPONSE: "slurs" }), /INSULT_RESPONSE/);
+  assert.throws(() => loadConfig({ ...baseEnv, MAX_INPUT_IMAGES: "9" }), /MAX_INPUT_IMAGES/);
+  assert.throws(() => loadConfig({ ...baseEnv, MAX_INPUT_IMAGE_BYTES: "0" }), /MAX_INPUT_IMAGE_BYTES/);
 });
 
 test("default companion prompt is reliable, lowercase, anti-corporate-slop and kaomoji-aware", () => {

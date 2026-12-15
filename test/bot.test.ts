@@ -23,11 +23,46 @@ interface FakeMessageOptions {
   referencedMessage?: unknown;
   webhookId?: string | null;
   attachmentCount?: number;
+  attachments?: Array<{
+    id?: string;
+    filename?: string;
+    contentType?: string | null;
+    size?: number;
+    url?: string | null;
+    proxyUrl?: string | null;
+    expired?: boolean;
+  }>;
   react?: (emoji: string) => Promise<void>;
   startThread?: (options: { name: string }) => Promise<unknown>;
 }
 
 function createFakeMessage(options: FakeMessageOptions = {}) {
+  const attachments = new Map(
+    (options.attachments ?? []).map((attachment, index) => [
+      attachment.id ?? `a${index}`,
+      {
+        id: attachment.id ?? `a${index}`,
+        filename: attachment.filename ?? "file",
+        contentType: attachment.contentType ?? null,
+        size: attachment.size ?? 0,
+        url: attachment.url ?? null,
+        proxyUrl: attachment.proxyUrl ?? null,
+        expired: attachment.expired ?? false,
+      },
+    ]),
+  );
+  for (let index = 0; index < (options.attachmentCount ?? 0); index += 1) {
+    attachments.set(`generic-${index}`, {
+      id: `generic-${index}`,
+      filename: "notes.txt",
+      contentType: "text/plain",
+      size: 10,
+      url: null,
+      proxyUrl: null,
+      expired: false,
+    });
+  }
+
   const sent: Array<{
     kind: "reply" | "send";
     content: string;
@@ -68,7 +103,7 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
       options.referencedMessage ??
       (options.referencedAuthorId ? { author: { id: options.referencedAuthorId } } : null),
     webhookId: options.webhookId ?? null,
-    attachments: { size: options.attachmentCount ?? 0 },
+    attachments,
     channel,
     react: options.react ?? (async () => undefined),
     startThread:
@@ -147,6 +182,9 @@ function createDeps(
     allowedChannelIds: new Set(),
     rateLimitPerMinute: 8,
     maxInputChars: 1000,
+    maxInputImages: 2,
+    maxInputImageBytes: 10_000_000,
+    visionModel: null,
     logLevel: "silent",
     botStatus: "online",
     botActivity: null,
@@ -633,10 +671,62 @@ test("can disable server tools with an empty config", async () => {
   assert.deepEqual(calls[0]?.serverTools?.names, []);
 });
 
-test("answers attachment-only messages without calling the AI", async () => {
+test("explains that it can only view image attachments", async () => {
   const { deps, calls } = createDeps();
   const { message, sent } = createFakeMessage({ content: "", attachmentCount: 1 });
   await handleMessage(message, deps);
   assert.equal(calls.length, 0);
-  assert.match(sent[0]?.content ?? "", /attachments/i);
+  assert.match(sent[0]?.content ?? "", /image/i);
+});
+
+test("sends attached images to the vision model", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({
+    content: "what is this?",
+    attachments: [
+      {
+        filename: "cat.png",
+        contentType: "image/png",
+        size: 1234,
+        url: "https://cdn.example.com/cat.png",
+      },
+    ],
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.messages[1]?.content, [
+    { type: "text", text: "[ada]: what is this?" },
+    { type: "image_url", image_url: { url: "https://cdn.example.com/cat.png" } },
+  ]);
+});
+
+test("uses the configured vision model for image requests", async () => {
+  const { deps, calls } = createDeps({ config: { visionModel: "vision/model" } });
+  const { message } = createFakeMessage({
+    content: "read this",
+    attachments: [
+      { filename: "note.jpg", contentType: "image/jpeg", url: "https://cdn.example.com/note.jpg", size: 100 },
+    ],
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls[0]?.model, "vision/model");
+});
+
+test("answers image-only messages by describing the image", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({
+    content: "",
+    attachments: [
+      { filename: "cat.png", contentType: "image/png", url: "https://cdn.example.com/cat.png", size: 100 },
+    ],
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.match(String((calls[0]?.messages[1]?.content as Array<{ text?: string }>)[0]?.text), /\(sent an image\)/i);
 });

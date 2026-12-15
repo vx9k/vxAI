@@ -2,6 +2,15 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] — 2026-12-15
+
+### Added
+
+- Image recognition: image attachments from messages and replied-to messages are sent to the model as OpenRouter `image_url` parts.
+- OCR through the vision model: ask the bot to read or extract text from an image.
+- `OPENROUTER_VISION_MODEL` for a separate vision model, plus `MAX_INPUT_IMAGES` and `MAX_INPUT_IMAGE_BYTES` limits.
+- Image-only messages now get a description prompt instead of a “can't view attachments” refusal.
+
 ## [0.8.0] — 2026-12-15
 
 ### Added

@@ -10,8 +10,9 @@ import {
 import type { KeyedQueue } from "./keyed-queue.js";
 import type { Logger } from "./logger.js";
 import type { ConversationMemory } from "./memory.js";
-import type { ChatMessage, ChatRequest, ChatResult } from "./openrouter.js";
+import type { ChatContent, ChatMessage, ChatRequest, ChatResult } from "./openrouter.js";
 import type { RateLimiter } from "./rate-limit.js";
+import { collectImageAttachments, type AttachmentLike } from "./vision.js";
 import {
   clipInput,
   escapeRegExp,
@@ -352,14 +353,34 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
 
   if (!shouldRespond(trigger)) return;
 
+  const attachmentCandidates: AttachmentLike[] = [
+    ...[...message.attachments.values()],
+    ...(message.referencedMessage?.attachments ? [...message.referencedMessage.attachments.values()] : []),
+  ];
+  const inputImages = collectImageAttachments(
+    attachmentCandidates,
+    config.maxInputImages,
+    config.maxInputImageBytes,
+  );
+
   let text = stripBotMention(message.content, botUser.id);
   if (!text) {
-    if (message.attachments.size > 0) {
-      await safeReply(message, "i can't view attachments yet — tell me about it in text and i'm all ears!", logger);
-    } else if (isDM || mentioned || repliedToBot) {
-      await safeReply(message, "i'm here! what's on your mind?", logger);
+    if (inputImages.length > 0) {
+      text = "(sent an image)";
+    } else {
+      if (message.attachments.size > 0 || (message.referencedMessage?.attachments?.size ?? 0) > 0) {
+        await safeReply(
+          message,
+          config.maxInputImages > 0
+            ? "i can only view image attachments right now. png, jpeg, webp, gif and avif work."
+            : "image input is disabled right now.",
+          logger,
+        );
+      } else if (isDM || mentioned || repliedToBot) {
+        await safeReply(message, "i'm here! what's on your mind?", logger);
+      }
+      return;
     }
-    return;
   }
 
   const rate = rateLimiter.check(message.author.id);
@@ -384,17 +405,24 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     }
 
     const history = memory.history(message.channelId);
+    const userMessageContent: ChatContent =
+      inputImages.length > 0
+        ? [
+            { type: "text", text: userContent },
+            ...inputImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.url } })),
+          ]
+        : userContent;
     const messages: ChatMessage[] = [
       { role: "system", content: composeSystemPrompt(config.systemPrompt, config.insultResponse) },
       ...history.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
-      { role: "user", content: userContent },
+      { role: "user", content: userMessageContent },
     ];
 
     let result: ChatResult;
     try {
       result = await ai.chat({
         messages,
-        model: config.openrouterModel,
+        model: inputImages.length > 0 ? (config.visionModel ?? config.openrouterModel) : config.openrouterModel,
         temperature: config.temperature,
         maxTokens: config.maxTokens,
         sessionId: message.channelId,
@@ -411,9 +439,16 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     } catch (error) {
       logger.error("OpenRouter chat failed", {
         channelId: message.channelId,
+        inputImages: inputImages.length,
         error: error instanceof Error ? error.message : String(error),
       });
-      await safeReply(message, "i'm having trouble thinking right now. please try again in a moment.", logger);
+      await safeReply(
+        message,
+        inputImages.length > 0
+          ? "i couldn't read that image right now. try a png, jpeg, webp, gif or avif."
+          : "i'm having trouble thinking right now. please try again in a moment.",
+        logger,
+      );
       return;
     }
 
@@ -442,6 +477,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     logger.debug("Replied", {
       channelId: message.channelId,
       model: result.model,
+      inputImages: inputImages.length,
       images: images.length,
       promptTokens: result.usage?.promptTokens,
       completionTokens: result.usage?.completionTokens,

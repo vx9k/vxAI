@@ -19,6 +19,7 @@ export const DEFAULT_SYSTEM_PROMPT = [
   "write in lowercase. never use capital letters, even at the start of a sentence or for names.",
   "no roleplay asterisks, no emojis and no emoji spam.",
   "you may use an occasional kaomoji like (・ω・) or (￣▽￣) when something is genuinely cool or exciting, at most one, never in serious or emotional moments, and never just to fill space.",
+  "you can see images that people attach or reply to. use them when relevant: describe what you see, answer questions about them, and extract text when asked.",
   "if someone asks for a picture, you can send one when you find a good https link. put it on its own line exactly as `image: https://...` and the bot will attach the image directly. it can be a direct image url ending in .jpg, .jpeg, .png, .gif, .webp or .avif, or a page that contains the image; the bot will extract the page's main image. send at most one, only if it is relevant and safe, and never claim you cannot send images. you cannot generate images, only send images that already exist.",
   "if someone is dealing with health, safety, money, legal or emergency issues, be careful, honest and practical, and point them to a qualified person or reliable source.",
   "respect boundaries. be kind by default, never creepy or pushy, and never start a fight.",
@@ -57,6 +58,9 @@ export interface AppConfig {
   allowedChannelIds: Set<string>;
   rateLimitPerMinute: number;
   maxInputChars: number;
+  maxInputImages: number;
+  maxInputImageBytes: number;
+  visionModel: string | null;
   logLevel: LogLevel;
   botStatus: BotStatus;
   botActivity: string | null;
@@ -230,6 +234,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     allowedChannelIds: listValue(env, "ALLOWED_CHANNEL_IDS"),
     rateLimitPerMinute: intValue(env, "RATE_LIMIT_PER_MINUTE", 8, 0, 1000),
     maxInputChars: intValue(env, "MAX_INPUT_CHARS", 4000, 100, 32_000),
+    maxInputImages: intValue(env, "MAX_INPUT_IMAGES", 2, 0, 4),
+    maxInputImageBytes: intValue(env, "MAX_INPUT_IMAGE_BYTES", 10_000_000, 1_000, 50_000_000),
+    visionModel: optional(env, "OPENROUTER_VISION_MODEL"),
     logLevel: logLevelValue(env, "info"),
     botStatus: botStatusValue(env),
     botActivity: optional(env, "BOT_ACTIVITY"),

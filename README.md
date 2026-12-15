@@ -10,6 +10,7 @@ Licensed under [AGPL-3.0-or-later](LICENSE).
 - 🐋 **DeepSeek on low thinking mode** — defaults to `deepseek/deepseek-v4.1-flash` with OpenRouter `reasoning: { effort: "low" }`
 - 🌐 **Web-aware** — OpenRouter server tools for web search and datetime by default, with optional web fetch
 - 🖼️ **Sends images directly** — when the model finds a good image URL or a page with a main image, the bot attaches the image to the Fluxer reply instead of just linking it
+- 👁️ **Image recognition + OCR** — attached images and images in replied-to messages are passed to the vision model; ask what’s in them or ask it to read the text
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
 - 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
 - 🌉 **Bridge-aware** — can optionally answer Discord→Fluxer messages relayed through webhooks (Bifröst/Fluxcord)
@@ -110,6 +111,17 @@ History is persisted in `./data` on the host.
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
 
+### Images and OCR
+
+vxAI sends image attachments to the model as OpenRouter `image_url` content parts. It includes images from the current message and from the message you replied to, up to `MAX_INPUT_IMAGES`, skipping files larger than `MAX_INPUT_IMAGE_BYTES`. Supported types: png, jpeg, webp, gif and avif.
+
+- send an image with a question: “what is this?”
+- reply to an image and ask: “describe this”
+- OCR: “read the text in this image” or “ocr this”
+- image-only messages get a short description prompt
+
+The default `deepseek/deepseek-v4.1-flash` supports image input. If you switch `OPENROUTER_MODEL` to a text-only model, set `OPENROUTER_VISION_MODEL` to a vision-capable model (for example `deepseek/deepseek-v4-flash-vision-exp`). Images are sent to OpenRouter for inference.
+
 ### Insult responses
 
 vxAI is kind by default, but can clap back when someone insults it first:
@@ -163,6 +175,9 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `OPENROUTER_VALIDATE_KEY` | | `true` | Validate the key with `GET /key` at startup before connecting to Fluxer |
 | `FLUXER_INSTANCE_ORIGIN` | | hosted Fluxer | Origin of a self-hosted Fluxer instance (uses `/.well-known/fluxer` discovery) |
 | `OPENROUTER_MODEL` | | `deepseek/deepseek-v4.1-flash` | Model or router ID |
+| `OPENROUTER_VISION_MODEL` | | same as `OPENROUTER_MODEL` | Optional separate model for messages with images |
+| `MAX_INPUT_IMAGES` | | `2` | Max image attachments sent to the model per message (`0` disables) |
+| `MAX_INPUT_IMAGE_BYTES` | | `10000000` | Max bytes per input image |
 | `OPENROUTER_REASONING_EFFORT` | | `low` | Thinking effort: `max`, `xhigh`, `high`, `medium`, `low`, `minimal`, `none`, or `off` to omit reasoning |
 | `OPENROUTER_BASE_URL` | | `https://openrouter.ai/api/v1` | API base URL override |
 | `OPENROUTER_SITE_URL` | | — | `HTTP-Referer` attribution header |
@@ -263,6 +278,7 @@ See [AGENTS.md](AGENTS.md) for contributor and AI-agent guidelines, [CONTRIBUTIN
 - Logs never include credentials; startup errors only print the variable name / safe message.
 - Bot replies disable mention parsing and reply pings to prevent mention abuse.
 - With `web_search` or `web_fetch` enabled, search queries and URLs go through OpenRouter to its search/fetch backends; disable with `OPENROUTER_SERVER_TOOLS=none` if that is not acceptable.
+- Image attachments from messages and replies are sent to OpenRouter as image URLs for vision/OCR. Use `MAX_INPUT_IMAGES=0` to disable image input. Images are not stored in `data/memory.json`.
 - Image attachments are only created for HTTPS URLs on public hosts. Direct images need a known image extension; page URLs are fetched with a 10s timeout and 2 MB HTML limit, and their extracted `og:image`/`twitter:image`/`<img>` URL is validated again. Private, localhost, credentialed and non-image URLs are ignored. Fluxer fetches the final attachment URL.
 - If you believe you found a vulnerability, please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 

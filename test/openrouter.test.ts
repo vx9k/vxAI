@@ -78,6 +78,35 @@ test("sends low reasoning with exclude and allows request overrides", async () =
   assert.equal(bodies[2]?.reasoning, undefined);
 });
 
+test("passes image content parts through to OpenRouter", async () => {
+  let body: Record<string, unknown> = {};
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "vision/model",
+    fetchImpl: async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return jsonResponse(okBody);
+    },
+  });
+
+  await client.chat({
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "what is this?" },
+          { type: "image_url", image_url: { url: "https://cdn.example.com/cat.png" } },
+        ],
+      },
+    ],
+  });
+
+  assert.deepEqual((body.messages as Array<{ content: unknown }>)[0]?.content, [
+    { type: "text", text: "what is this?" },
+    { type: "image_url", image_url: { url: "https://cdn.example.com/cat.png" } },
+  ]);
+});
+
 test("supports array content parts", async () => {
   const client = new OpenRouterClient({
     apiKey: "k",
