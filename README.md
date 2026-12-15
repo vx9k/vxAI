@@ -1,0 +1,181 @@
+# vxAI
+
+**vxAI** is an open-source AI companion bot for [Fluxer](https://fluxer.app), powered by [OpenRouter](https://openrouter.ai). It remembers the flow of a conversation per channel, replies naturally in DMs, mentions, and reply threads, and can be given any personality you like.
+
+Licensed under [AGPL-3.0-or-later](LICENSE).
+
+## Features
+
+- 🤖 **AI companion** — warm, conversational persona you can customise with `SYSTEM_PROMPT`
+- 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
+- 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
+- 🔀 **OpenRouter** — use any model or router (`openrouter/free` by default), with retries, timeouts, and optional attribution headers
+- 🛡️ **Safety controls** — guild/channel allowlists, per-user rate limiting, input clipping, no mention pings, and no leaking of secrets
+- 🔌 **Self-hosted Fluxer support** — instance discovery via `/.well-known/fluxer` when `FLUXER_INSTANCE_ORIGIN` is set
+- 🧩 **Pure TypeScript** — strict typing across `src/` and `test/`, minimal dependencies (`@fluxerjs/core` only at runtime)
+- 🐳 **Docker** — multi-stage Dockerfile and Compose example included
+
+## How it works
+
+```
+Fluxer Gateway (WebSocket) ──▶ @fluxerjs/core ──▶ src/bot.ts
+                                                     │
+                                       trigger + memory + rate limit
+                                                     │
+                                                     ▼
+                              OpenRouter Chat Completions API
+                          (https://openrouter.ai/api/v1/chat/completions)
+                                                     │
+                                                     ▼
+                                         reply sent via Fluxer REST
+```
+
+Conversation memory is stored per channel in `data/memory.json` by default (configurable, or disable persistence with `STORE_PATH=none`). Each request sends the system prompt, the recent history for that channel, and the new user message. User messages are labelled with the speaker's display name so multi-user channels stay understandable.
+
+## Quick start
+
+### 1. Create a Fluxer bot
+
+1. Open Fluxer → **User Settings** → **Applications** → **Create app**.
+2. Give it a name (for example `vxAI`) and create it.
+3. Generate the **bot token** and copy it. Treat it like a password — it grants full control of the bot account.
+
+See the Fluxer docs for details:
+- [Fluxer API and self-hosting docs](https://docs.fluxer.com/)
+- [Fluxer.js SDK docs](https://fluxer.js.org/)
+- [Create Bot guide](https://fluxer.net/get_started/bot.html)
+
+### 2. Get an OpenRouter API key
+
+Create a key at [openrouter.ai/keys](https://openrouter.ai/keys). Browse available models at [openrouter.ai/models](https://openrouter.ai/models). The default model is `openrouter/free`, which routes to free models; pick a specific model for a more consistent companion personality.
+
+### 3. Run vxAI locally
+
+Requirements: **Node.js 22.13+** (or Docker).
+
+```bash
+git clone https://github.com/<your-username>/vxAI.git
+cd vxAI
+npm install
+cp .env.example .env
+# edit .env and set FLUXER_BOT_TOKEN and OPENROUTER_API_KEY
+npm run dev
+```
+
+For production:
+
+```bash
+npm run build
+npm start
+```
+
+The app automatically loads `.env` from the working directory if present. Existing environment variables take precedence.
+
+### 4. Run with Docker
+
+```bash
+cp .env.example .env
+# edit .env
+docker compose up -d --build
+```
+
+History is persisted in `./data` on the host.
+
+## Talking to vxAI
+
+- **Direct messages** — every message gets a reply.
+- **Servers** — mention the bot or reply to one of its messages. Set `RESPOND_TO_ALL=true` if you want it to answer every message it can see.
+- **Commands** — work in DMs and allowlisted server channels without mentioning the bot:
+
+| Command | Description |
+| --- | --- |
+| `!help` | Show help |
+| `!reset` (also `!forget`, `!clear`) | Clear this channel's conversation memory |
+| `!ping` | Check that the bot is alive |
+| `!model` | Show the current OpenRouter model |
+
+The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
+
+## Configuration
+
+All configuration is done through environment variables (see [`.env.example`](.env.example)).
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `FLUXER_BOT_TOKEN` | ✅ | — | Fluxer bot token (`<application_id>.<secret>`) |
+| `OPENROUTER_API_KEY` | ✅ | — | OpenRouter API key |
+| `FLUXER_INSTANCE_ORIGIN` | | hosted Fluxer | Origin of a self-hosted Fluxer instance (uses `/.well-known/fluxer` discovery) |
+| `OPENROUTER_MODEL` | | `openrouter/free` | Model or router ID |
+| `OPENROUTER_BASE_URL` | | `https://openrouter.ai/api/v1` | API base URL override |
+| `OPENROUTER_SITE_URL` | | — | `HTTP-Referer` attribution header |
+| `OPENROUTER_SITE_NAME` | | `vxAI` | `X-OpenRouter-Title` attribution header |
+| `SYSTEM_PROMPT` | | built-in companion prompt | Custom persona/instructions |
+| `OPENROUTER_MAX_TOKENS` | | `600` | Max completion tokens |
+| `OPENROUTER_TEMPERATURE` | | `0.8` | Sampling temperature (`0`–`2`) |
+| `OPENROUTER_TIMEOUT_MS` | | `60000` | Request timeout |
+| `OPENROUTER_MAX_RETRIES` | | `1` | Retries for 429/5xx/network errors |
+| `HISTORY_MAX_MESSAGES` | | `24` | Messages kept per channel (`0` disables memory) |
+| `HISTORY_TTL_MS` | | `604800000` (7 days) | Expire messages older than this (`0` = never) |
+| `HISTORY_MAX_CHANNELS` | | `500` | Max channels retained in memory |
+| `STORE_PATH` | | `data/memory.json` | Persistence file; `none`/empty = in-memory only |
+| `BOT_PREFIX` | | `!` | Command prefix |
+| `RESPOND_TO_ALL` | | `false` | Reply to every visible guild message |
+| `ALLOWED_GUILD_IDS` | | all | Comma-separated guild allowlist |
+| `ALLOWED_CHANNEL_IDS` | | all | Comma-separated channel allowlist (applies to DMs too) |
+| `RATE_LIMIT_PER_MINUTE` | | `8` | Per-user AI requests per minute (`0` disables) |
+| `MAX_INPUT_CHARS` | | `4000` | Max user message characters sent to the model |
+| `LOG_LEVEL` | | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
+
+### Customising the companion
+
+Set `SYSTEM_PROMPT` in `.env`, for example:
+
+```env
+SYSTEM_PROMPT="You are vxAI, a cheerful space-enthusiast companion. You love asking people about their day, keep replies short and warm, and use the occasional space emoji. Never claim to be human."
+```
+
+## Development
+
+This project follows a **3:1 test-driven development** workflow in **pure TypeScript** with **strict typing**:
+
+1. Write failing tests first (roughly three test cases per behaviour/feature).
+2. Implement the smallest change that makes them pass.
+3. Keep tests and source typechecked under strict settings.
+
+```bash
+npm test          # run the test suite (node:test via tsx)
+npm run typecheck # strict typecheck of src/ and test/
+npm run dev       # watch mode
+npm run build     # compile to dist/
+```
+
+Layout:
+
+```
+src/
+  index.ts        entrypoint, env loading, graceful shutdown
+  config.ts       env parsing and validation
+  bot.ts          Fluxer event handling, commands, AI pipeline
+  openrouter.ts   OpenRouter chat completions client (fetch)
+  memory.ts       per-channel conversation memory + JSON persistence
+  triggers.ts     command/trigger parsing, message splitting
+  rate-limit.ts   sliding-window per-user limiter
+  keyed-queue.ts  per-channel request serialisation
+  logger.ts       minimal levelled logger
+test/             strict TypeScript unit tests (node:test)
+```
+
+See [AGENTS.md](AGENTS.md) for contributor and AI-agent guidelines, [CONTRIBUTING.md](CONTRIBUTING.md) for the PR process, and [SECURITY.md](SECURITY.md) for vulnerability reporting.
+
+## Security
+
+- Never commit `.env`, tokens, API keys, or `data/` (already gitignored).
+- Logs never include credentials; startup errors only print the variable name / safe message.
+- Bot replies disable mention parsing and reply pings to prevent mention abuse.
+- If you believe you found a vulnerability, please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+
+## License
+
+vxAI is free software: you can redistribute it and/or modify it under the terms of the **GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version**.
+
+See [LICENSE](LICENSE) for the full text. Because this is AGPL-3.0-or-later, if you run a modified version as a network service, you must offer its corresponding source code to users of that service.

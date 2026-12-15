@@ -1,0 +1,235 @@
+export interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+export interface OpenRouterUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
+export interface ChatResult {
+  content: string;
+  model: string;
+  usage?: OpenRouterUsage;
+}
+
+export interface OpenRouterOptions {
+  apiKey: string;
+  baseUrl?: string;
+  defaultModel: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  siteUrl?: string | null;
+  siteName?: string | null;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface ChatRequest {
+  messages: ChatMessage[];
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  sessionId?: string;
+  signal?: AbortSignal;
+}
+
+export class OpenRouterError extends Error {
+  readonly status: number | null;
+  readonly retryable: boolean;
+  readonly retryAfterMs: number | null;
+
+  constructor(
+    message: string,
+    options: { status?: number | null; retryable?: boolean; retryAfterMs?: number | null; cause?: unknown } = {},
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "OpenRouterError";
+    this.status = options.status ?? null;
+    this.retryable = options.retryable ?? false;
+    this.retryAfterMs = options.retryAfterMs ?? null;
+  }
+}
+
+const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractContent(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object" && "text" in part && typeof part.text === "string") {
+          return part.text;
+        }
+        return "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function parseRetryAfter(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const seconds = Number.parseFloat(headerValue);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 30_000);
+  const date = Date.parse(headerValue);
+  if (Number.isFinite(date)) return Math.min(Math.max(0, date - Date.now()), 30_000);
+  return null;
+}
+
+/** Minimal OpenRouter Chat Completions client built on fetch. */
+export class OpenRouterClient {
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(private readonly options: OpenRouterOptions) {
+    if (!options.apiKey) throw new Error("OpenRouter API key is required");
+    this.baseUrl = (options.baseUrl ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+    this.timeoutMs = options.timeoutMs ?? 60_000;
+    this.maxRetries = options.maxRetries ?? 1;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sleep = options.sleep ?? defaultSleep;
+  }
+
+  async chat(request: ChatRequest): Promise<ChatResult> {
+    if (request.messages.length === 0) {
+      throw new OpenRouterError("At least one message is required", { retryable: false });
+    }
+
+    const body: Record<string, unknown> = {
+      model: request.model ?? this.options.defaultModel,
+      messages: request.messages,
+    };
+    if (request.temperature !== undefined) body.temperature = request.temperature;
+    if (request.maxTokens !== undefined) body.max_completion_tokens = request.maxTokens;
+    if (request.sessionId) body.session_id = request.sessionId.slice(0, 256);
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.options.apiKey}`,
+      "Content-Type": "application/json",
+    };
+    if (this.options.siteUrl) headers["HTTP-Referer"] = this.options.siteUrl;
+    if (this.options.siteName) headers["X-OpenRouter-Title"] = this.options.siteName;
+
+    let lastError: OpenRouterError | null = null;
+
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      try {
+        const result = await this.attempt(body, headers, request.signal);
+        return result;
+      } catch (error) {
+        const normalized =
+          error instanceof OpenRouterError
+            ? error
+            : new OpenRouterError("OpenRouter request failed", { retryable: true, cause: error });
+        lastError = normalized;
+
+        if (!normalized.retryable || attempt >= this.maxRetries) break;
+
+        const delay = Math.min(1000 * 2 ** attempt, 8000);
+        await this.sleep(normalized.retryAfterMs ?? delay);
+      }
+    }
+
+    throw lastError ?? new OpenRouterError("OpenRouter request failed");
+  }
+
+  private async attempt(
+    body: Record<string, unknown>,
+    headers: Record<string, string>,
+    externalSignal?: AbortSignal,
+  ): Promise<ChatResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const onAbort = () => controller.abort();
+    externalSignal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        const isAbort = controller.signal.aborted;
+        throw new OpenRouterError(isAbort ? "OpenRouter request timed out" : "Could not reach OpenRouter", {
+          retryable: !externalSignal?.aborted,
+          cause: error,
+        });
+      }
+
+      if (!response.ok) {
+        const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
+
+        let detail = "";
+        try {
+          const text = await response.text();
+          if (text) {
+            try {
+              const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
+              if (typeof parsed.error === "string") detail = parsed.error;
+              else if (parsed.error && typeof parsed.error.message === "string") detail = parsed.error.message;
+              else if (typeof parsed.message === "string") detail = parsed.message;
+            } catch {
+              detail = text.slice(0, 300);
+            }
+          }
+        } catch {
+          // ignore body read errors
+        }
+
+        const suffix = detail ? `: ${detail.slice(0, 300)}` : "";
+        throw new OpenRouterError(`OpenRouter returned HTTP ${response.status}${suffix}`, {
+          status: response.status,
+          retryable: RETRYABLE_STATUS.has(response.status) || retryAfter !== null,
+          retryAfterMs: retryAfter,
+        });
+      }
+
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        throw new OpenRouterError("OpenRouter returned invalid JSON", { retryable: false, cause: error });
+      }
+
+      const data = payload as {
+        model?: unknown;
+        choices?: Array<{ message?: { content?: unknown } }>;
+        usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown };
+      };
+
+      const content = extractContent(data.choices?.[0]?.message?.content).trim();
+      if (!content) {
+        throw new OpenRouterError("OpenRouter returned an empty response", { retryable: false });
+      }
+
+      const usage: OpenRouterUsage = {};
+      if (typeof data.usage?.prompt_tokens === "number") usage.promptTokens = data.usage.prompt_tokens;
+      if (typeof data.usage?.completion_tokens === "number") usage.completionTokens = data.usage.completion_tokens;
+      if (typeof data.usage?.total_tokens === "number") usage.totalTokens = data.usage.total_tokens;
+
+      return {
+        content,
+        model: typeof data.model === "string" ? data.model : String(body.model),
+        ...(Object.keys(usage).length > 0 ? { usage } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onAbort);
+    }
+  }
+}

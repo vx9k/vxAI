@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { OpenRouterClient, OpenRouterError } from "../src/openrouter.js";
+
+function jsonResponse(body: unknown, init: { status?: number; headers?: Record<string, string> } = {}) {
+  return new Response(JSON.stringify(body), {
+    status: init.status ?? 200,
+    headers: { "Content-Type": "application/json", ...(init.headers ?? {}) },
+  });
+}
+
+const okBody = {
+  model: "openrouter/free",
+  choices: [{ message: { content: "Hello from the AI!" } }],
+  usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+};
+
+test("sends a correct chat completion request and parses the response", async () => {
+  let captured: { url: string; init: RequestInit } | null = null;
+  const client = new OpenRouterClient({
+    apiKey: "test-key",
+    defaultModel: "openrouter/free",
+    siteUrl: "https://example.com",
+    siteName: "vxAI Test",
+    fetchImpl: async (input, init) => {
+      captured = { url: String(input), init: init ?? {} };
+      return jsonResponse(okBody);
+    },
+  });
+
+  const result = await client.chat({
+    messages: [{ role: "user", content: "hi" }],
+    temperature: 0.7,
+    maxTokens: 200,
+    sessionId: "channel-1",
+  });
+
+  assert.equal(result.content, "Hello from the AI!");
+  assert.equal(result.model, "openrouter/free");
+  assert.equal(result.usage?.totalTokens, 15);
+
+  assert.ok(captured);
+  const { url, init } = captured as { url: string; init: RequestInit };
+  assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
+  assert.equal(init.method, "POST");
+  const headers = init.headers as Record<string, string>;
+  assert.equal(headers.Authorization, "Bearer test-key");
+  assert.equal(headers["HTTP-Referer"], "https://example.com");
+  assert.equal(headers["X-OpenRouter-Title"], "vxAI Test");
+
+  const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+  assert.equal(body.model, "openrouter/free");
+  assert.equal(body.temperature, 0.7);
+  assert.equal(body.max_completion_tokens, 200);
+  assert.equal(body.session_id, "channel-1");
+});
+
+test("supports array content parts", async () => {
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    fetchImpl: async () =>
+      jsonResponse({ name: "m", choices: [{ message: { content: [{ type: "text", text: "part " }, { type: "text", text: "two" }] } }], model: "m" }),
+  });
+  const result = await client.chat({ messages: [{ role: "user", content: "hi" }] });
+  assert.equal(result.content, "part two");
+});
+
+test("retries on 429 using Retry-After", async () => {
+  const sleeps: number[] = [];
+  let calls = 0;
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    maxRetries: 1,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return jsonResponse({ error: { message: "rate limited" } }, { status: 429, headers: { "Retry-After": "2" } });
+      }
+      return jsonResponse(okBody);
+    },
+  });
+
+  const result = await client.chat({ messages: [{ role: "user", content: "hi" }] });
+  assert.equal(result.content, "Hello from the AI!");
+  assert.equal(calls, 2);
+  assert.deepEqual(sleeps, [2000]);
+});
+
+test("does not retry on 401 and does not leak the API key", async () => {
+  let calls = 0;
+  const client = new OpenRouterClient({
+    apiKey: "super-secret-key",
+    defaultModel: "m",
+    maxRetries: 2,
+    fetchImpl: async () => {
+      calls += 1;
+      return jsonResponse({ error: { message: "invalid api key" } }, { status: 401 });
+    },
+  });
+
+  await assert.rejects(
+    () => client.chat({ messages: [{ role: "user", content: "hi" }] }),
+    (error: unknown) => {
+      assert.ok(error instanceof OpenRouterError);
+      assert.equal(error.status, 401);
+      assert.equal(error.retryable, false);
+      assert.ok(!error.message.includes("super-secret-key"));
+      return true;
+    },
+  );
+  assert.equal(calls, 1);
+});
+
+test("rejects empty model responses", async () => {
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    fetchImpl: async () => jsonResponse({ model: "m", choices: [{ message: { content: "   " } }] }),
+  });
+
+  await assert.rejects(
+    () => client.chat({ messages: [{ role: "user", content: "hi" }] }),
+    /empty response/,
+  );
+});
+
+test("times out slow requests", async () => {
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    timeoutMs: 15,
+    maxRetries: 0,
+    fetchImpl: (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
+  });
+
+  await assert.rejects(
+    () => client.chat({ messages: [{ role: "user", content: "hi" }] }),
+    /timed out/,
+  );
+});
+
+test("requires at least one message", async () => {
+  const client = new OpenRouterClient({ apiKey: "k", defaultModel: "m", fetchImpl: async () => jsonResponse(okBody) });
+  await assert.rejects(() => client.chat({ messages: [] }), /At least one message/);
+});

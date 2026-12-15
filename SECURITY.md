@@ -1,0 +1,60 @@
+# Security Policy
+
+## Supported versions
+
+vxAI is pre-1.0 and ships from `main`. Security fixes are applied to the latest release / `main` only.
+
+| Version | Supported |
+| --- | --- |
+| `0.1.x` / `main` | ✅ |
+| Older | ❌ |
+
+## Reporting a vulnerability
+
+**Please do not open a public GitHub issue for security problems.**
+
+Instead, report privately using one of these channels:
+
+1. **GitHub Security Advisories** — open the repository's **Security** tab and click **Report a vulnerability** (preferred).
+2. If advisories are unavailable, contact the maintainers privately before disclosing any details publicly.
+
+Please include:
+
+- A description of the issue and its impact
+- Steps to reproduce or a proof of concept
+- Affected version / commit
+- Any suggested mitigation
+
+We will acknowledge your report as soon as possible and keep you updated on remediation. Please give us a reasonable opportunity to release a fix before public disclosure.
+
+## Scope
+
+In scope:
+
+- Leakage of `FLUXER_BOT_TOKEN`, `OPENROUTER_API_KEY`, or stored conversation data
+- Mention/command injection that causes unintended pings, privilege abuse, or cross-channel data leaks
+- Authentication or authorisation issues in the bot
+- Dependency vulnerabilities in runtime packages
+- Denial-of-service vectors caused by the bot's own code (e.g. unbounded memory or request amplification)
+
+Out of scope:
+
+- Vulnerabilities in Fluxer itself, OpenRouter, or third-party model providers (report those to the respective project)
+- Prompt injection that only affects the content of an AI reply (unless it breaks one of the guarantees above)
+- Issues requiring a compromised host, shell access, or a leaked token
+
+## Security model and operational guidance
+
+vxAI is a self-hosted bot. The operator is responsible for the host and credentials.
+
+- **Secrets**: `FLUXER_BOT_TOKEN` and `OPENROUTER_API_KEY` are read from environment variables / `.env`. They are never logged, sent to Fluxer, or included in error messages returned to users. `.env` and `data/` are gitignored.
+- **Credentials in transit**: tokens are sent only to Fluxer (gateway/REST) and the API key only to the configured `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`). Changing `OPENROUTER_BASE_URL` sends your key to that endpoint — only point it at a proxy you trust.
+- **Message content**: user messages and AI replies are sent to OpenRouter and stored locally in `data/memory.json` when persistence is enabled. Treat that file as sensitive and restrict access.
+- **Memory limits**: history is capped by `HISTORY_MAX_MESSAGES`, `HISTORY_TTL_MS`, and `HISTORY_MAX_CHANNELS`; input is clipped by `MAX_INPUT_CHARS`; per-user requests are limited by `RATE_LIMIT_PER_MINUTE`.
+- **Mention safety**: replies are sent with mention parsing disabled and reply pings suppressed.
+- **Access control**: use `ALLOWED_GUILD_IDS` and `ALLOWED_CHANNEL_IDS` to restrict where the bot runs, and keep `RESPOND_TO_ALL=false` unless you really want it.
+- **Token rotation**: if a token or key is exposed, rotate it immediately in Fluxer / OpenRouter. Rotating the Fluxer bot token ends its gateway sessions.
+
+## Dependencies
+
+Keep runtime dependencies minimal (currently only `@fluxerjs/core`). Dependabot is configured to propose updates; review them before merging.

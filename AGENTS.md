@@ -1,0 +1,79 @@
+# AGENTS.md
+
+Guidance for AI coding agents and contributors working in this repository.
+
+## Project
+
+**vxAI** is an AI companion bot for [Fluxer](https://fluxer.app) powered by [OpenRouter](https://openrouter.ai). It is written in pure TypeScript (ESM, Node.js 22.13+) and licensed under **AGPL-3.0-or-later**.
+
+Key docs:
+- Fluxer API / Gateway / self-hosting: https://docs.fluxer.com/
+- Fluxer.js SDK (used by this project): https://fluxer.js.org/
+- OpenRouter API: https://openrouter.ai/docs/
+- OpenRouter Chat Completions reference: https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion
+- OpenRouter models: https://openrouter.ai/models
+
+## Workflow: 3:1 TDD, pure TypeScript, strict typing
+
+These are hard project requirements:
+
+1. **Pure TypeScript** — all source and test code is `.ts` (ESM). Do not add `.js`/`.mjs` source files. Imports use `.js` extensions (NodeNext resolution).
+2. **Strict typing** — `strict: true`, `noUncheckedIndexedAccess: true`, `noImplicitOverride: true`. Do not weaken tsconfig flags or use `any`/`@ts-ignore` to silence real issues. Typecheck covers both `src/` and `test/` via `tsconfig.typecheck.json`.
+3. **3:1 test-driven development** — write tests before implementation. Aim for roughly **three test cases per behaviour or feature** (happy path, edge cases, failure paths). Every bug fix needs a regression test first. Tests use `node:test` + `node:assert/strict` and run through `tsx`.
+
+Commands:
+
+```bash
+npm test          # tests
+npm run typecheck # strict typecheck (src + test)
+npm run build     # tsc -> dist/
+npm run dev       # watch mode (requires real tokens to connect)
+```
+
+All three checks must pass before a change is considered complete. CI runs them on Node 22 and 24.
+
+## Layout
+
+```
+src/
+  index.ts        entrypoint: .env loading, wiring, graceful shutdown
+  config.ts       env parsing/validation (never echo secret values)
+  bot.ts          Fluxer event handling, commands, trigger → AI pipeline
+  openrouter.ts   fetch-based OpenRouter Chat Completions client
+  memory.ts       per-channel history, trimming, TTL, JSON persistence
+  triggers.ts     trigger/command parsing, mention stripping, chunking
+  rate-limit.ts   sliding-window per-user limiter
+  keyed-queue.ts  per-channel serialisation of AI turns
+  logger.ts       minimal levelled logger
+test/             one test file per module (strict TypeScript)
+```
+
+## Conventions
+
+- Keep runtime dependencies minimal. `@fluxerjs/core` is currently the only runtime dependency; OpenRouter is called with native `fetch`.
+- Use dependency injection for testability (e.g. `OpenRouterClient` accepts `fetchImpl`/`sleep`; `handleMessage` takes `BotDeps`).
+- Keep the test suite hermetic: no real network calls, no real tokens, no writes outside temp dirs. Tests must not require Fluxer/OpenRouter credentials.
+- Log through `src/logger.ts`. Never log tokens, API keys, or full message content at info level.
+- User-facing replies go through `replyChunks` with `allowedMentions: { parse: [], repliedUser: false }`. Do not enable mention parsing in model output.
+- When changing environment variables, update all of: `src/config.ts`, `.env.example`, `README.md` configuration table, and add config tests where useful.
+- Preserve AGPL-3.0-or-later licensing. New files should be compatible with AGPL-3.0-or-later; do not add dependencies with incompatible licenses.
+- Do not commit `.env`, real credentials, `data/`, or `dist/`.
+
+## Security invariants
+
+- Startup/config errors may name an environment variable but must never print its value.
+- Never include API keys, tokens, or raw Authorization headers in logs, errors, or bot replies.
+- Do not add commands or features that execute arbitrary code or shell commands from chat input.
+- Avoid unbounded memory growth: respect history/TTL/channel limits and rate limits.
+
+## Making changes
+
+1. Read the relevant module and its tests.
+2. Add/adjust failing tests first (target ~3 tests per behaviour).
+3. Implement the change.
+4. Run `npm run typecheck && npm test && npm run build`.
+5. Update docs (`README.md`, `.env.example`, `SECURITY.md`) when behaviour or configuration changes.
+
+## License
+
+By contributing, you agree that your contributions are licensed under AGPL-3.0-or-later.

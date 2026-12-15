@@ -1,0 +1,262 @@
+import { Client, Events, type Message } from "@fluxerjs/core";
+import type { AppConfig } from "./config.js";
+import type { KeyedQueue } from "./keyed-queue.js";
+import type { Logger } from "./logger.js";
+import type { ConversationMemory } from "./memory.js";
+import type { ChatMessage, ChatRequest, ChatResult } from "./openrouter.js";
+import type { RateLimiter } from "./rate-limit.js";
+import {
+  clipInput,
+  formatUserContent,
+  isAllowedScope,
+  parseCommand,
+  shouldRespond,
+  splitMessage,
+  stripBotMention,
+  type TriggerInput,
+} from "./triggers.js";
+
+export interface AIClient {
+  chat(request: ChatRequest): Promise<ChatResult>;
+}
+
+export interface BotDeps {
+  config: AppConfig;
+  client: Client;
+  memory: ConversationMemory;
+  ai: AIClient;
+  logger: Logger;
+  rateLimiter: RateLimiter;
+  queue: KeyedQueue;
+}
+
+const HUMAN_COMMANDS = new Set(["help", "start", "reset", "forget", "clear", "ping", "model"]);
+
+/** Create the Fluxer client, using instance discovery for self-hosted instances. */
+export async function createFluxerClient(config: AppConfig): Promise<Client> {
+  const options = {
+    defaultReplyPing: false,
+    defaultAllowedMentions: { parse: [] as Array<"users" | "roles" | "everyone">, repliedUser: false },
+    gatewayDebug: config.logLevel === "debug",
+  };
+
+  if (config.fluxerInstanceOrigin) {
+    return Client.fromDiscovery(config.fluxerInstanceOrigin, options);
+  }
+  return new Client(options);
+}
+
+export function helpText(config: AppConfig): string {
+  const p = config.prefix;
+  return [
+    "**vxAI** — your AI companion on Fluxer ✨",
+    "",
+    "Talk to me in DMs, or mention me / reply to one of my messages in a server.",
+    "",
+    "**Commands**",
+    `\`${p}help\` — show this help`,
+    `\`${p}reset\` — clear this channel's conversation memory`,
+    `\`${p}ping\` — check that I'm alive`,
+    `\`${p}model\` — show the current OpenRouter model`,
+    "",
+    `Powered by OpenRouter (\`${config.openrouterModel}\`).`,
+  ].join("\n");
+}
+
+async function replyChunks(message: Message, chunks: string[]): Promise<void> {
+  let first = true;
+  for (const content of chunks) {
+    if (!content) continue;
+    if (first) {
+      await message.reply({
+        content,
+        allowedMentions: { parse: [], repliedUser: false },
+      });
+      first = false;
+      continue;
+    }
+    const channel = message.channel;
+    if (channel) {
+      await channel.send({ content, allowedMentions: { parse: [], repliedUser: false } });
+    } else {
+      await message.send({ content, allowedMentions: { parse: [], repliedUser: false } });
+    }
+  }
+}
+
+async function safeReply(message: Message, content: string, logger: Logger): Promise<void> {
+  try {
+    await replyChunks(message, splitMessage(content));
+  } catch (error) {
+    logger.warn("Could not send reply", {
+      channelId: message.channelId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function handleCommand(message: Message, command: { name: string; args: string }, deps: BotDeps): Promise<boolean> {
+  const { config, memory, logger } = deps;
+  if (!HUMAN_COMMANDS.has(command.name)) return false;
+
+  switch (command.name) {
+    case "help":
+    case "start":
+      await safeReply(message, helpText(config), logger);
+      return true;
+    case "reset":
+    case "forget":
+    case "clear": {
+      memory.reset(message.channelId);
+      const text =
+        config.maxHistoryMessages > 0
+          ? "Memory cleared for this channel. Fresh start! 🧹"
+          : "Memory is disabled, so there's nothing to clear. 🙂";
+      await safeReply(message, text, logger);
+      return true;
+    }
+    case "ping":
+      await safeReply(message, "Pong! 🏓", logger);
+      return true;
+    case "model":
+      await safeReply(message, `I'm currently using \`${config.openrouterModel}\` via OpenRouter.`, logger);
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Handle one incoming message: commands, trigger filtering, rate limits,
+ * conversation memory and the OpenRouter call.
+ */
+export async function handleMessage(message: Message, deps: BotDeps): Promise<void> {
+  const { config, client, memory, ai, logger, rateLimiter, queue } = deps;
+  const botUser = client.user;
+  if (!botUser) return;
+
+  if (message.author.bot || message.author.id === botUser.id) return;
+  if (message.webhookId) return;
+
+  const isDM = message.guildId === null;
+  const mentioned = message.mentions.some((user) => user.id === botUser.id);
+  const repliedToBot = message.referencedMessage?.author.id === botUser.id;
+
+  const trigger: TriggerInput = {
+    isDM,
+    guildId: message.guildId,
+    channelId: message.channelId,
+    mentioned,
+    repliedToBot,
+    respondToAll: config.respondToAll,
+    allowedGuildIds: config.allowedGuildIds,
+    allowedChannelIds: config.allowedChannelIds,
+  };
+
+  if (!isAllowedScope(trigger)) return;
+
+  const trimmedContent = message.content.trim();
+  const command = parseCommand(trimmedContent, config.prefix);
+  if (command && (await handleCommand(message, command, deps))) return;
+
+  if (!shouldRespond(trigger)) return;
+
+  let text = stripBotMention(message.content, botUser.id);
+  if (!text) {
+    if (message.attachments.size > 0) {
+      await safeReply(message, "I can't view attachments yet — tell me about it in text and I'm all ears!", logger);
+    } else if (isDM || mentioned || repliedToBot) {
+      await safeReply(message, "I'm here! What's on your mind?", logger);
+    }
+    return;
+  }
+
+  const rate = rateLimiter.check(message.author.id);
+  if (!rate.allowed) {
+    const seconds = Math.max(1, Math.ceil(rate.retryAfterMs / 1000));
+    logger.debug("Rate limited user", { userId: message.author.id, channelId: message.channelId });
+    await safeReply(message, `Whoa, slow down a little — try again in about ${seconds}s. 🙂`, logger);
+    return;
+  }
+
+  const authorName = message.author.globalName ?? message.author.username;
+  const userContent = formatUserContent(authorName, clipInput(text, config.maxInputChars));
+  const channel = message.channel;
+
+  await queue.run(message.channelId, async () => {
+    if (channel) {
+      try {
+        await channel.sendTyping();
+      } catch {
+        // typing indicator is best-effort
+      }
+    }
+
+    const history = memory.history(message.channelId);
+    const messages: ChatMessage[] = [
+      { role: "system", content: config.systemPrompt },
+      ...history.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
+      { role: "user", content: userContent },
+    ];
+
+    let result: ChatResult;
+    try {
+      result = await ai.chat({
+        messages,
+        model: config.openrouterModel,
+        temperature: config.temperature,
+        maxTokens: config.maxTokens,
+        sessionId: message.channelId,
+      });
+    } catch (error) {
+      logger.error("OpenRouter chat failed", {
+        channelId: message.channelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      await safeReply(message, "I'm having trouble thinking right now. Please try again in a moment. 🙏", logger);
+      return;
+    }
+
+    memory.appendTurn(message.channelId, userContent, result.content);
+    logger.debug("Replied", {
+      channelId: message.channelId,
+      model: result.model,
+      promptTokens: result.usage?.promptTokens,
+      completionTokens: result.usage?.completionTokens,
+    });
+
+    try {
+      await replyChunks(message, splitMessage(result.content));
+    } catch (error) {
+      logger.warn("Could not send reply", {
+        channelId: message.channelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
+/** Wire the Fluxer client events to the message handler. */
+export function attachHandlers(deps: BotDeps): void {
+  const { client, logger } = deps;
+
+  client.on(Events.Ready, () => {
+    logger.info("vxAI is ready", {
+      user: client.user?.username ?? "unknown",
+      model: deps.config.openrouterModel,
+    });
+  });
+
+  client.on(Events.Error, (error) => {
+    logger.error("Fluxer client error", { error: error.message });
+  });
+
+  client.on(Events.MessageCreate, (message) => {
+    handleMessage(message, deps).catch((error: unknown) => {
+      logger.error("Unhandled error while processing message", {
+        channelId: message.channelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  });
+}

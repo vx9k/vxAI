@@ -1,0 +1,11 @@
+services:
+  vxai:
+    build: .
+    container_name: vxai
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      STORE_PATH: /app/data/memory.json
+    volumes:
+      - ./data:/app/data

@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DEFAULT_SYSTEM_PROMPT, loadConfig } from "../src/config.js";
+
+const baseEnv: NodeJS.ProcessEnv = {
+  FLUXER_BOT_TOKEN: "app.secret-token",
+  OPENROUTER_API_KEY: "sk-or-v1-secret",
+};
+
+test("loads required values and sensible defaults", () => {
+  const config = loadConfig(baseEnv);
+  assert.equal(config.fluxerBotToken, "app.secret-token");
+  assert.equal(config.openrouterApiKey, "sk-or-v1-secret");
+  assert.equal(config.openrouterModel, "openrouter/free");
+  assert.equal(config.openrouterBaseUrl, "https://openrouter.ai/api/v1");
+  assert.equal(config.openrouterSiteName, "vxAI");
+  assert.equal(config.systemPrompt, DEFAULT_SYSTEM_PROMPT);
+  assert.equal(config.maxTokens, 600);
+  assert.equal(config.temperature, 0.8);
+  assert.equal(config.maxHistoryMessages, 24);
+  assert.equal(config.storePath, "data/memory.json");
+  assert.equal(config.prefix, "!");
+  assert.equal(config.respondToAll, false);
+  assert.equal(config.rateLimitPerMinute, 8);
+  assert.equal(config.logLevel, "info");
+  assert.equal(config.fluxerInstanceOrigin, null);
+});
+
+test("parses overrides, lists, booleans and disabled persistence", () => {
+  const config = loadConfig({
+    ...baseEnv,
+    OPENROUTER_MODEL: "anthropic/claude-3.5-sonnet",
+    OPENROUTER_BASE_URL: "https://proxy.example.com/v1/",
+    OPENROUTER_SITE_URL: "https://example.com",
+    OPENROUTER_SITE_NAME: "My Companion",
+    SYSTEM_PROMPT: "Be brief.",
+    OPENROUTER_MAX_TOKENS: "1024",
+    OPENROUTER_TEMPERATURE: "0.25",
+    HISTORY_MAX_MESSAGES: "8",
+    HISTORY_TTL_MS: "0",
+    STORE_PATH: "none",
+    BOT_PREFIX: "/",
+    RESPOND_TO_ALL: "yes",
+    ALLOWED_GUILD_IDS: "g1, g2 ,, ",
+    ALLOWED_CHANNEL_IDS: "c1,c2",
+    RATE_LIMIT_PER_MINUTE: "0",
+    MAX_INPUT_CHARS: "999",
+    LOG_LEVEL: "debug",
+    FLUXER_INSTANCE_ORIGIN: "https://chat.example.com",
+  });
+
+  assert.equal(config.openrouterModel, "anthropic/claude-3.5-sonnet");
+  assert.equal(config.openrouterBaseUrl, "https://proxy.example.com/v1");
+  assert.equal(config.openrouterSiteUrl, "https://example.com");
+  assert.equal(config.openrouterSiteName, "My Companion");
+  assert.equal(config.systemPrompt, "Be brief.");
+  assert.equal(config.maxTokens, 1024);
+  assert.equal(config.temperature, 0.25);
+  assert.equal(config.maxHistoryMessages, 8);
+  assert.equal(config.historyTtlMs, 0);
+  assert.equal(config.storePath, null);
+  assert.equal(config.prefix, "/");
+  assert.equal(config.respondToAll, true);
+  assert.deepEqual([...config.allowedGuildIds], ["g1", "g2"]);
+  assert.deepEqual([...config.allowedChannelIds], ["c1", "c2"]);
+  assert.equal(config.rateLimitPerMinute, 0);
+  assert.equal(config.maxInputChars, 999);
+  assert.equal(config.logLevel, "debug");
+  assert.equal(config.fluxerInstanceOrigin, "https://chat.example.com");
+});
+
+test("throws on missing required variables", () => {
+  assert.throws(() => loadConfig({ OPENROUTER_API_KEY: "k" }), /FLUXER_BOT_TOKEN/);
+  assert.throws(() => loadConfig({ FLUXER_BOT_TOKEN: "t" }), /OPENROUTER_API_KEY/);
+});
+
+test("rejects invalid values without echoing secrets", () => {
+  const secret = "super-secret-bot-token-12345";
+  assert.throws(
+    () => loadConfig({ ...baseEnv, FLUXER_BOT_TOKEN: secret, OPENROUTER_MAX_TOKENS: "abc" }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /OPENROUTER_MAX_TOKENS/);
+      assert.ok(!error.message.includes(secret));
+      return true;
+    },
+  );
+  assert.throws(() => loadConfig({ ...baseEnv, OPENROUTER_TEMPERATURE: "3" }), /OPENROUTER_TEMPERATURE/);
+  assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_ALL: "maybe" }), /RESPOND_TO_ALL/);
+  assert.throws(() => loadConfig({ ...baseEnv, LOG_LEVEL: "verbose" }), /LOG_LEVEL/);
+  assert.throws(() => loadConfig({ ...baseEnv, RATE_LIMIT_PER_MINUTE: "-1" }), /RATE_LIMIT_PER_MINUTE/);
+});
+
+test("allows disabling persistence with empty or off values", () => {
+  assert.equal(loadConfig({ ...baseEnv, STORE_PATH: "" }).storePath, null);
+  assert.equal(loadConfig({ ...baseEnv, STORE_PATH: "off" }).storePath, null);
+  assert.equal(loadConfig({ ...baseEnv, STORE_PATH: "false" }).storePath, null);
+  assert.equal(loadConfig({ ...baseEnv, STORE_PATH: "/tmp/vx.json" }).storePath, "/tmp/vx.json");
+});

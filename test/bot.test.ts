@@ -1,0 +1,276 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Client, Message } from "@fluxerjs/core";
+import { handleMessage, type BotDeps } from "../src/bot.js";
+import type { AppConfig } from "../src/config.js";
+import { KeyedQueue } from "../src/keyed-queue.js";
+import { createLogger } from "../src/logger.js";
+import { ConversationMemory } from "../src/memory.js";
+import type { ChatRequest, ChatResult } from "../src/openrouter.js";
+import { RateLimiter } from "../src/rate-limit.js";
+
+interface FakeMessageOptions {
+  id?: string;
+  content?: string;
+  authorId?: string;
+  authorName?: string;
+  authorBot?: boolean;
+  guildId?: string | null;
+  channelId?: string;
+  mentions?: Array<{ id: string }>;
+  referencedAuthorId?: string | null;
+  webhookId?: string | null;
+  attachmentCount?: number;
+}
+
+function createFakeMessage(options: FakeMessageOptions = {}) {
+  const sent: Array<{ kind: "reply" | "send"; content: string; allowedMentions?: unknown }> = [];
+  let typingCount = 0;
+
+  const channel = {
+    sendTyping: async () => {
+      typingCount += 1;
+    },
+    send: async (payload: { content: string; allowedMentions?: unknown }) => {
+      sent.push({ kind: "send", content: payload.content, allowedMentions: payload.allowedMentions });
+      return {};
+    },
+  };
+
+  const message = {
+    id: options.id ?? "m1",
+    content: options.content ?? "hello",
+    author: {
+      id: options.authorId ?? "u1",
+      bot: options.authorBot ?? false,
+      username: options.authorName ?? "ada",
+      globalName: null,
+    },
+    guildId: options.guildId === undefined ? null : options.guildId,
+    channelId: options.channelId ?? "c1",
+    mentions: options.mentions ?? [],
+    referencedMessage: options.referencedAuthorId
+      ? { author: { id: options.referencedAuthorId } }
+      : null,
+    webhookId: options.webhookId ?? null,
+    attachments: { size: options.attachmentCount ?? 0 },
+    channel,
+    reply: async (payload: { content: string; allowedMentions?: unknown }) => {
+      sent.push({ kind: "reply", content: payload.content, allowedMentions: payload.allowedMentions });
+      return {};
+    },
+    send: async (payload: { content: string; allowedMentions?: unknown }) => {
+      sent.push({ kind: "send", content: payload.content, allowedMentions: payload.allowedMentions });
+      return {};
+    },
+  };
+
+  return {
+    message: message as unknown as Message,
+    sent,
+    typingCount: () => typingCount,
+  };
+}
+
+function createDeps(overrides: { config?: Partial<AppConfig>; chat?: (request: ChatRequest) => Promise<ChatResult> } = {}) {
+  const config: AppConfig = {
+    fluxerBotToken: "token",
+    fluxerInstanceOrigin: null,
+    openrouterApiKey: "key",
+    openrouterModel: "openrouter/free",
+    openrouterBaseUrl: "https://openrouter.ai/api/v1",
+    openrouterSiteUrl: null,
+    openrouterSiteName: "vxAI",
+    systemPrompt: "You are vxAI.",
+    maxTokens: 200,
+    temperature: 0.8,
+    requestTimeoutMs: 1000,
+    maxRetries: 0,
+    maxHistoryMessages: 10,
+    historyTtlMs: 0,
+    maxChannels: 10,
+    storePath: null,
+    prefix: "!",
+    respondToAll: false,
+    allowedGuildIds: new Set(),
+    allowedChannelIds: new Set(),
+    rateLimitPerMinute: 8,
+    maxInputChars: 1000,
+    logLevel: "silent",
+    ...overrides.config,
+  };
+
+  const calls: ChatRequest[] = [];
+  const chat =
+    overrides.chat ??
+    (async (request: ChatRequest): Promise<ChatResult> => {
+      calls.push(request);
+      return { content: "Hi there!", model: "openrouter/free" };
+    });
+
+  const memory = new ConversationMemory({ path: null, maxMessages: config.maxHistoryMessages, ttlMs: 0, maxChannels: 10 });
+  const logger = createLogger("silent");
+  const client = { user: { id: "bot1", username: "vxAI", bot: true } } as unknown as Client;
+
+  const deps: BotDeps = {
+    config,
+    client,
+    memory,
+    ai: { chat },
+    logger,
+    rateLimiter: new RateLimiter(config.rateLimitPerMinute),
+    queue: new KeyedQueue(),
+  };
+
+  const wrappedDeps: BotDeps = {
+    ...deps,
+    ai: {
+      chat: async (request) => {
+        if (overrides.chat) calls.push(request);
+        return chat(request);
+      },
+    },
+  };
+
+  return { deps: wrappedDeps, memory, calls };
+}
+
+test("ignores messages from bots and webhooks", async () => {
+  const { deps, calls } = createDeps();
+  const botMessage = createFakeMessage({ authorBot: true });
+  await handleMessage(botMessage.message, deps);
+  assert.equal(calls.length, 0);
+  assert.equal(botMessage.sent.length, 0);
+
+  const webhookMessage = createFakeMessage({ webhookId: "w1" });
+  await handleMessage(webhookMessage.message, deps);
+  assert.equal(calls.length, 0);
+});
+
+test("replies in DMs and remembers the turn", async () => {
+  const { deps, memory, calls } = createDeps();
+  const { message, sent, typingCount } = createFakeMessage({ content: "hello vxAI" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.messages, [
+    { role: "system", content: "You are vxAI." },
+    { role: "user", content: "[ada]: hello vxAI" },
+  ]);
+  assert.equal(calls[0]?.sessionId, "c1");
+  assert.equal(sent[0]?.kind, "reply");
+  assert.equal(sent[0]?.content, "Hi there!");
+  assert.deepEqual(sent[0]?.allowedMentions, { parse: [], repliedUser: false });
+  assert.equal(typingCount(), 1);
+
+  const history = memory.history("c1");
+  assert.deepEqual(
+    history.map((entry) => [entry.role, entry.content]),
+    [
+      ["user", "[ada]: hello vxAI"],
+      ["assistant", "Hi there!"],
+    ],
+  );
+});
+
+test("ignores unmentioned guild messages but answers mentions and replies", async () => {
+  const { deps, calls } = createDeps();
+  const ignored = createFakeMessage({ guildId: "g1", content: "just chatting" });
+  await handleMessage(ignored.message, deps);
+  assert.equal(calls.length, 0);
+
+  const mentioned = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> what's up?",
+    mentions: [{ id: "bot1" }],
+  });
+  await handleMessage(mentioned.message, deps);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.messages[1]?.content, "[ada]: what's up?");
+
+  const replied = createFakeMessage({
+    guildId: "g1",
+    content: "tell me more",
+    referencedAuthorId: "bot1",
+  });
+  await handleMessage(replied.message, deps);
+  assert.equal(calls.length, 2);
+});
+
+test("responds to all messages when configured", async () => {
+  const { deps, calls } = createDeps({ config: { respondToAll: true } });
+  const { message } = createFakeMessage({ guildId: "g1", content: "hello everyone" });
+  await handleMessage(message, deps);
+  assert.equal(calls.length, 1);
+});
+
+test("respects guild and channel allowlists", async () => {
+  const { deps, calls } = createDeps({
+    config: { allowedGuildIds: new Set(["g2"]) },
+  });
+  const blocked = createFakeMessage({ guildId: "g1", content: "hi", mentions: [{ id: "bot1" }] });
+  await handleMessage(blocked.message, deps);
+  assert.equal(calls.length, 0);
+
+  const allowed = createFakeMessage({ guildId: "g2", content: "hi", mentions: [{ id: "bot1" }] });
+  await handleMessage(allowed.message, deps);
+  assert.equal(calls.length, 1);
+});
+
+test("handles help and reset commands without calling the AI", async () => {
+  const { deps, memory, calls } = createDeps();
+  memory.appendTurn("c1", "[ada]: old", "old reply");
+
+  const help = createFakeMessage({ guildId: "g1", content: "!help" });
+  await handleMessage(help.message, deps);
+  assert.equal(calls.length, 0);
+  assert.match(help.sent[0]?.content ?? "", /vxAI/);
+
+  const reset = createFakeMessage({ guildId: "g1", content: "!reset" });
+  await handleMessage(reset.message, deps);
+  assert.equal(calls.length, 0);
+  assert.match(reset.sent[0]?.content ?? "", /cleared/i);
+  assert.deepEqual(memory.history("c1"), []);
+});
+
+test("unknown commands fall through to chat in DMs", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({ content: "!hello there" });
+  await handleMessage(message, deps);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.messages[1]?.content, "[ada]: !hello there");
+});
+
+test("replies with a fallback when OpenRouter fails and keeps history clean", async () => {
+  const { deps, memory } = createDeps({
+    chat: async () => {
+      throw new Error("boom");
+    },
+  });
+  const { message, sent } = createFakeMessage({ content: "hi" });
+  await handleMessage(message, deps);
+  assert.match(sent[0]?.content ?? "", /trouble thinking/i);
+  assert.deepEqual(memory.history("c1"), []);
+});
+
+test("rate limits users", async () => {
+  const { deps, calls } = createDeps({ config: { rateLimitPerMinute: 1 } });
+
+  const first = createFakeMessage({ id: "m1", content: "one" });
+  await handleMessage(first.message, deps);
+  assert.equal(calls.length, 1);
+
+  const second = createFakeMessage({ id: "m2", content: "two" });
+  await handleMessage(second.message, deps);
+  assert.equal(calls.length, 1);
+  assert.match(second.sent[0]?.content ?? "", /slow down/i);
+});
+
+test("answers attachment-only messages without calling the AI", async () => {
+  const { deps, calls } = createDeps();
+  const { message, sent } = createFakeMessage({ content: "", attachmentCount: 1 });
+  await handleMessage(message, deps);
+  assert.equal(calls.length, 0);
+  assert.match(sent[0]?.content ?? "", /attachments/i);
+});
