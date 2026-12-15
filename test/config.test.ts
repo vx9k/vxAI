@@ -16,6 +16,7 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.openrouterSiteName, "vxAI");
   assert.equal(config.systemPrompt, DEFAULT_SYSTEM_PROMPT);
   assert.equal(config.reasoningEffort, "low");
+  assert.equal(config.validateOpenRouterKey, true);
   assert.equal(config.maxTokens, 600);
   assert.equal(config.temperature, 0.9);
   assert.equal(config.maxHistoryMessages, 24);
@@ -104,6 +105,12 @@ test("default companion prompt is derpy, lowercase, emoji-free and anti-ai-slop"
   assert.match(prompt, /ai-slop/);
   assert.match(prompt, /honest/);
   assert.match(prompt, /serious/);
+});
+
+test("allows disabling startup API key validation", () => {
+  assert.equal(loadConfig({ ...baseEnv, OPENROUTER_VALIDATE_KEY: "false" }).validateOpenRouterKey, false);
+  assert.equal(loadConfig({ ...baseEnv, OPENROUTER_VALIDATE_KEY: "true" }).validateOpenRouterKey, true);
+  assert.throws(() => loadConfig({ ...baseEnv, OPENROUTER_VALIDATE_KEY: "maybe" }), /OPENROUTER_VALIDATE_KEY/);
 });
 
 test("parse reasoning effort values and allow turning thinking off", () => {

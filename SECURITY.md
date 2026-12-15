@@ -47,7 +47,7 @@ Out of scope:
 
 vxAI is a self-hosted bot. The operator is responsible for the host and credentials.
 
-- **Secrets**: `FLUXER_BOT_TOKEN` and `OPENROUTER_API_KEY` are read from environment variables / `.env`. They are never logged, sent to Fluxer, or included in error messages returned to users. `.env` and `data/` are gitignored.
+- **Secrets**: `FLUXER_BOT_TOKEN` and `OPENROUTER_API_KEY` are read from environment variables / `.env`. They are never logged, sent to Fluxer, or included in error messages returned to users. `.env` and `data/` are gitignored. At startup the OpenRouter key is checked against `GET /api/v1/key`; only safe metadata (label, usage, limits) is logged, never the key. Set `OPENROUTER_VALIDATE_KEY=false` to skip that check.
 - **Credentials in transit**: tokens are sent only to Fluxer (gateway/REST) and the API key only to the configured `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`). Changing `OPENROUTER_BASE_URL` sends your key to that endpoint — only point it at a proxy you trust.
 - **Message content**: user messages and AI replies are sent to OpenRouter and stored locally in `data/memory.json` when persistence is enabled. Treat that file as sensitive and restrict access.
 - **Memory limits**: history is capped by `HISTORY_MAX_MESSAGES`, `HISTORY_TTL_MS`, and `HISTORY_MAX_CHANNELS`; input is clipped by `MAX_INPUT_CHARS`; per-user requests are limited by `RATE_LIMIT_PER_MINUTE`.

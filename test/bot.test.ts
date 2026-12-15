@@ -77,6 +77,7 @@ function createDeps(overrides: { config?: Partial<AppConfig>; chat?: (request: C
     fluxerBotToken: "token",
     fluxerInstanceOrigin: null,
     openrouterApiKey: "key",
+    validateOpenRouterKey: true,
     openrouterModel: "deepseek/deepseek-v4.1-flash",
     openrouterBaseUrl: "https://openrouter.ai/api/v1",
     openrouterSiteUrl: null,

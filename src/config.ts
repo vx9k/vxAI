@@ -17,6 +17,7 @@ export interface AppConfig {
   fluxerBotToken: string;
   fluxerInstanceOrigin: string | null;
   openrouterApiKey: string;
+  validateOpenRouterKey: boolean;
   openrouterModel: string;
   openrouterBaseUrl: string;
   openrouterSiteUrl: string | null;
@@ -144,6 +145,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     fluxerBotToken: required(env, "FLUXER_BOT_TOKEN"),
     fluxerInstanceOrigin: optional(env, "FLUXER_INSTANCE_ORIGIN"),
     openrouterApiKey: required(env, "OPENROUTER_API_KEY"),
+    validateOpenRouterKey: boolValue(env, "OPENROUTER_VALIDATE_KEY", true),
     openrouterModel: optional(env, "OPENROUTER_MODEL") ?? "deepseek/deepseek-v4.1-flash",
     openrouterBaseUrl: (optional(env, "OPENROUTER_BASE_URL") ?? "https://openrouter.ai/api/v1").replace(/\/+$/, ""),
     openrouterSiteUrl: optional(env, "OPENROUTER_SITE_URL"),

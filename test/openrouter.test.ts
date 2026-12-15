@@ -175,3 +175,68 @@ test("requires at least one message", async () => {
   const client = new OpenRouterClient({ apiKey: "k", defaultModel: "m", fetchImpl: async () => jsonResponse(okBody) });
   await assert.rejects(() => client.chat({ messages: [] }), /At least one message/);
 });
+
+test("validates the API key through /key and parses key info", async () => {
+  let captured: { url: string; init: RequestInit } | null = null;
+  const client = new OpenRouterClient({
+    apiKey: "valid-key",
+    defaultModel: "m",
+    fetchImpl: async (input, init) => {
+      captured = { url: String(input), init: init ?? {} };
+      return jsonResponse({
+        data: {
+          label: "my key",
+          limit: 100,
+          limit_remaining: 42.5,
+          usage: 57.5,
+          is_free_tier: false,
+          expires_at: "2027-12-31T23:59:59Z",
+        },
+      });
+    },
+  });
+
+  const info = await client.validateKey();
+  assert.ok(captured);
+  const { url, init } = captured as { url: string; init: RequestInit };
+  assert.equal(url, "https://openrouter.ai/api/v1/key");
+  assert.equal(init.method, "GET");
+  assert.equal((init.headers as Record<string, string>).Authorization, "Bearer valid-key");
+  assert.deepEqual(info, {
+    label: "my key",
+    limit: 100,
+    limitRemaining: 42.5,
+    usage: 57.5,
+    isFreeTier: false,
+    expiresAt: "2027-12-31T23:59:59Z",
+  });
+});
+
+test("validateKey reports a revoked or typo'd key as a 401", async () => {
+  const client = new OpenRouterClient({
+    apiKey: "typo-key",
+    defaultModel: "m",
+    fetchImpl: async () => jsonResponse({ error: { message: "User not found." } }, { status: 401 }),
+  });
+
+  await assert.rejects(
+    () => client.validateKey(),
+    (error: unknown) => {
+      assert.ok(error instanceof OpenRouterError);
+      assert.equal(error.status, 401);
+      assert.match(error.message, /401/);
+      assert.match(error.message, /User not found/);
+      assert.ok(!error.message.includes("typo-key"));
+      return true;
+    },
+  );
+});
+
+test("validateKey rejects malformed /key responses", async () => {
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    fetchImpl: async () => jsonResponse({ nope: true }),
+  });
+  await assert.rejects(() => client.validateKey(), /invalid key information/);
+});

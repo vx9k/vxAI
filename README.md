@@ -11,7 +11,7 @@ Licensed under [AGPL-3.0-or-later](LICENSE).
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
 - 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
 - 🔀 **Any OpenRouter model** — change `OPENROUTER_MODEL` and `OPENROUTER_REASONING_EFFORT`, with retries, timeouts, and optional attribution headers
-- 🛡️ **Safety controls** — guild/channel allowlists, per-user rate limiting, input clipping, no mention pings, and no leaking of secrets
+- 🛡️ **Safety controls** — startup API-key validation, guild/channel allowlists, per-user rate limiting, input clipping, no mention pings, and no leaking of secrets
 - 🔌 **Self-hosted Fluxer support** — instance discovery via `/.well-known/fluxer` when `FLUXER_INSTANCE_ORIGIN` is set
 - 🧩 **Pure TypeScript** — strict typing across `src/` and `test/`, minimal dependencies (`@fluxerjs/core` only at runtime)
 - 🐳 **Docker** — multi-stage Dockerfile and Compose example included
@@ -107,6 +107,7 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | --- | --- | --- | --- |
 | `FLUXER_BOT_TOKEN` | ✅ | — | Fluxer bot token (`<application_id>.<secret>`) |
 | `OPENROUTER_API_KEY` | ✅ | — | OpenRouter API key |
+| `OPENROUTER_VALIDATE_KEY` | | `true` | Validate the key with `GET /key` at startup before connecting to Fluxer |
 | `FLUXER_INSTANCE_ORIGIN` | | hosted Fluxer | Origin of a self-hosted Fluxer instance (uses `/.well-known/fluxer` discovery) |
 | `OPENROUTER_MODEL` | | `deepseek/deepseek-v4.1-flash` | Model or router ID |
 | `OPENROUTER_REASONING_EFFORT` | | `low` | Thinking effort: `max`, `xhigh`, `high`, `medium`, `low`, `minimal`, `none`, or `off` to omit reasoning |
@@ -172,6 +173,16 @@ src/
   logger.ts       minimal levelled logger
 test/             strict TypeScript unit tests (node:test)
 ```
+
+### Startup key check
+
+Before connecting to Fluxer, vxAI calls OpenRouter's `GET /api/v1/key` with your API key. A typo, revoked key, or expired key fails fast with an actionable message instead of a vague `401 User not found` later:
+
+```text
+vxAI failed to start: OpenRouter rejected OPENROUTER_API_KEY (HTTP 401: User not found). Check the key for typos or create a new one at https://openrouter.ai/keys.
+```
+
+Set `OPENROUTER_VALIDATE_KEY=false` to skip the check (for example if your proxy does not expose `/key`).
 
 See [AGENTS.md](AGENTS.md) for contributor and AI-agent guidelines, [CONTRIBUTING.md](CONTRIBUTING.md) for the PR process, and [SECURITY.md](SECURITY.md) for vulnerability reporting.
 

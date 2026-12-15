@@ -2,6 +2,14 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] — 2026-12-15
+
+### Added
+
+- Startup validation of `OPENROUTER_API_KEY` via `GET /api/v1/key` before connecting to Fluxer, with an actionable error for invalid/revoked keys.
+- `OPENROUTER_VALIDATE_KEY` (default `true`) to skip validation if needed.
+- Tests for key validation, 401 handling, and startup key metadata logging.
+
 ## [0.2.1] — 2026-12-15
 
 ### Changed

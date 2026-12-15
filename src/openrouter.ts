@@ -25,6 +25,15 @@ export interface ChatResult {
   usage?: OpenRouterUsage;
 }
 
+export interface OpenRouterKeyInfo {
+  label: string | null;
+  limit: number | null;
+  limitRemaining: number | null;
+  usage: number | null;
+  isFreeTier: boolean | null;
+  expiresAt: string | null;
+}
+
 export interface OpenRouterOptions {
   apiKey: string;
   baseUrl?: string;
@@ -97,6 +106,24 @@ function parseRetryAfter(headerValue: string | null): number | null {
   return null;
 }
 
+async function readErrorDetail(response: Response): Promise<string> {
+  try {
+    const text = await response.text();
+    if (!text) return "";
+    try {
+      const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
+      if (typeof parsed.error === "string") return parsed.error;
+      if (parsed.error && typeof parsed.error.message === "string") return parsed.error.message;
+      if (typeof parsed.message === "string") return parsed.message;
+      return "";
+    } catch {
+      return text.slice(0, 300);
+    }
+  } catch {
+    return "";
+  }
+}
+
 /** Minimal OpenRouter Chat Completions client built on fetch. */
 export class OpenRouterClient {
   private readonly baseUrl: string;
@@ -167,6 +194,71 @@ export class OpenRouterClient {
     throw lastError ?? new OpenRouterError("OpenRouter request failed");
   }
 
+  /** Check the configured API key with GET /key and return safe key metadata. */
+  async validateKey(signal?: AbortSignal): Promise<OpenRouterKeyInfo> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.options.apiKey}`,
+    };
+    if (this.options.siteUrl) headers["HTTP-Referer"] = this.options.siteUrl;
+    if (this.options.siteName) headers["X-OpenRouter-Title"] = this.options.siteName;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}/key`, {
+          method: "GET",
+          headers,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        const isAbort = controller.signal.aborted;
+        throw new OpenRouterError(isAbort ? "OpenRouter key check timed out" : "Could not reach OpenRouter", {
+          retryable: !signal?.aborted,
+          cause: error,
+        });
+      }
+
+      if (!response.ok) {
+        const detail = await readErrorDetail(response);
+        const suffix = detail ? `: ${detail.slice(0, 300)}` : "";
+        throw new OpenRouterError(`OpenRouter returned HTTP ${response.status}${suffix}`, {
+          status: response.status,
+          retryable: RETRYABLE_STATUS.has(response.status),
+        });
+      }
+
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        throw new OpenRouterError("OpenRouter returned invalid JSON", { retryable: false, cause: error });
+      }
+
+      const data = (payload as { data?: unknown }).data;
+      if (!data || typeof data !== "object") {
+        throw new OpenRouterError("OpenRouter returned invalid key information", { retryable: false });
+      }
+      const record = data as Record<string, unknown>;
+
+      return {
+        label: typeof record.label === "string" ? record.label : null,
+        limit: typeof record.limit === "number" ? record.limit : null,
+        limitRemaining: typeof record.limit_remaining === "number" ? record.limit_remaining : null,
+        usage: typeof record.usage === "number" ? record.usage : null,
+        isFreeTier: typeof record.is_free_tier === "boolean" ? record.is_free_tier : null,
+        expiresAt: typeof record.expires_at === "string" ? record.expires_at : null,
+      };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
   private async attempt(
     body: Record<string, unknown>,
     headers: Record<string, string>,
@@ -196,24 +288,7 @@ export class OpenRouterClient {
 
       if (!response.ok) {
         const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
-
-        let detail = "";
-        try {
-          const text = await response.text();
-          if (text) {
-            try {
-              const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
-              if (typeof parsed.error === "string") detail = parsed.error;
-              else if (parsed.error && typeof parsed.error.message === "string") detail = parsed.error.message;
-              else if (typeof parsed.message === "string") detail = parsed.message;
-            } catch {
-              detail = text.slice(0, 300);
-            }
-          }
-        } catch {
-          // ignore body read errors
-        }
-
+        const detail = await readErrorDetail(response);
         const suffix = detail ? `: ${detail.slice(0, 300)}` : "";
         throw new OpenRouterError(`OpenRouter returned HTTP ${response.status}${suffix}`, {
           status: response.status,

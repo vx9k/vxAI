@@ -6,6 +6,7 @@ import { createLogger } from "./logger.js";
 import { ConversationMemory } from "./memory.js";
 import { OpenRouterClient } from "./openrouter.js";
 import { RateLimiter } from "./rate-limit.js";
+import { verifyOpenRouterKey } from "./startup.js";
 
 async function main(): Promise<void> {
   try {
@@ -35,6 +36,11 @@ async function main(): Promise<void> {
     maxRetries: config.maxRetries,
     siteUrl: config.openrouterSiteUrl,
     siteName: config.openrouterSiteName,
+  });
+
+  await verifyOpenRouterKey(ai, {
+    enabled: config.validateOpenRouterKey,
+    logger,
   });
 
   const client = await createFluxerClient(config);

@@ -66,6 +66,7 @@ test/             one test file per module (strict TypeScript)
 
 - Startup/config errors may name an environment variable but must never print its value.
 - Never include API keys, tokens, or raw Authorization headers in logs, errors, or bot replies.
+- `verifyOpenRouterKey` checks `GET /key` before Fluxer connects (disable with `OPENROUTER_VALIDATE_KEY=false`). Keep `GET /key` error handling actionable and keep the key out of messages.
 - Do not add commands or features that execute arbitrary code or shell commands from chat input.
 - Avoid unbounded memory growth: respect history/TTL/channel limits and rate limits.
 
