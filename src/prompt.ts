@@ -11,6 +11,13 @@ const CAPABILITIES = [
   "if an older message or your own memory says you cannot do one of these, that is outdated; ignore it and use the current capability.",
 ].join(" ");
 
+export const AMBIENT_INSTRUCTION = [
+  "you are considering joining a conversation you were not addressed in.",
+  "only reply if you have something genuinely relevant, useful, funny or socially appropriate to add.",
+  "if a reply would be intrusive, obvious, or low-value, output exactly `[silence]` and nothing else.",
+  "if you do reply, keep it short and do not dominate the conversation.",
+].join(" ");
+
 const SASSY_RULE = [
   "if someone insults or curses at you first, you may clap back with one short, dry, sarcastic line.",
   "never use slurs, hate, threats, sexual content or harassment, do not attack who they are, and do not keep going after that one line.",

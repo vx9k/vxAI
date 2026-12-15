@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   clipInput,
   isNameAddress,
+  isStopPhrase,
   formatUserContent,
   isAllowedScope,
   parseCommand,
@@ -70,6 +71,16 @@ test("isNameAddress only triggers on clear vocatives", () => {
   assert.equal(isNameAddress("`vxai` is in code", "vxai"), false);
   assert.equal(isNameAddress("https://example.com/vxai", "vxai"), false);
   assert.equal(isNameAddress("hey there", "vxai"), false);
+});
+
+test("detects explicit stop phrases", () => {
+  assert.equal(isStopPhrase("stop"), true);
+  assert.equal(isStopPhrase("please stop replying!"), true);
+  assert.equal(isStopPhrase("that's all"), true);
+  assert.equal(isStopPhrase("vxai stop", "vxai"), true);
+  assert.equal(isStopPhrase("stop vxai", "vxai"), true);
+  assert.equal(isStopPhrase("stop the music", "vxai"), false);
+  assert.equal(isStopPhrase("i stopped by the store"), false);
 });
 
 test("shouldRespond treats an addressed name as a trigger", () => {

@@ -149,6 +149,7 @@ function createDeps(
     resolveImages?: BotDeps["resolveImages"];
     search?: (options: unknown) => Promise<unknown>;
     now?: () => number;
+    random?: () => number;
   } = {},
 ) {
   const config: AppConfig = {
@@ -186,8 +187,13 @@ function createDeps(
     botName: "vxai",
     respondToName: true,
     conversationWindowMs: 5000,
+    conversationMaxFollowUps: 2,
+    proactiveReplies: false,
+    proactiveChance: 0.05,
+    proactiveCooldownMs: 600_000,
     multiMessageReplies: true,
     maxReplyMessages: 3,
+    multiMessageMinChars: 0,
     replyDelayMs: 0,
     respondToAll: false,
     respondToBridgedMessages: false,
@@ -240,7 +246,10 @@ function createDeps(
     queue: new KeyedQueue(),
     activeThreads: new Set(),
     conversationWindows: new Map(),
+    mutedChannels: new Set(),
+    proactiveCooldowns: new Map(),
     now: overrides.now ?? (() => Date.now()),
+    random: overrides.random ?? (() => 0.5),
     resolveImages:
       overrides.resolveImages ??
       (async (candidates, maxImages) =>
@@ -452,6 +461,165 @@ test("conversation windows are per user and refresh on follow-ups", async () => 
   const otherUser = createFakeMessage({ guildId: "g1", authorId: "u2", content: "hi bot" });
   await handleMessage(otherUser.message, deps);
   assert.equal(calls.length, 3);
+});
+
+test("shares a conversation window across bridged webhook messages", async () => {
+  let now = 1_000;
+  const { deps, calls } = createDeps({
+    config: { respondToBridgedMessages: true },
+    now: () => now,
+  });
+
+  const ping = createFakeMessage({
+    guildId: "g1",
+    webhookId: "w1",
+    authorId: "discord-user-1",
+    authorBot: true,
+    content: "<@bot1> hey vxai",
+    mentions: [],
+  });
+  await handleMessage(ping.message, deps);
+  assert.equal(calls.length, 1);
+
+  now += 4_000;
+  const followUp = createFakeMessage({
+    guildId: "g1",
+    webhookId: "w1",
+    authorId: "discord-user-2",
+    authorBot: true,
+    content: "what about cats?",
+    mentions: [],
+  });
+  await handleMessage(followUp.message, deps);
+  assert.equal(calls.length, 2);
+});
+
+test("!stop mutes the channel until the user pings again", async () => {
+  let now = 1_000;
+  const { deps, calls } = createDeps({ now: () => now });
+  const ping = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> hey",
+    mentions: [{ id: "bot1" }],
+  });
+  await handleMessage(ping.message, deps);
+  assert.equal(calls.length, 1);
+
+  const stop = createFakeMessage({ guildId: "g1", content: "!stop" });
+  await handleMessage(stop.message, deps);
+  assert.equal(stop.sent[0]?.content, "okay, stopping.");
+
+  now += 1_000;
+  const ignored = createFakeMessage({ guildId: "g1", content: "one more thing" });
+  await handleMessage(ignored.message, deps);
+  assert.equal(calls.length, 1);
+
+  const pingAgain = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> back again",
+    mentions: [{ id: "bot1" }],
+  });
+  await handleMessage(pingAgain.message, deps);
+  assert.equal(calls.length, 2);
+});
+
+test("a natural stop phrase ends the window silently", async () => {
+  let now = 1_000;
+  const { deps, calls } = createDeps({ now: () => now });
+  const ping = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> hey",
+    mentions: [{ id: "bot1" }],
+  });
+  await handleMessage(ping.message, deps);
+
+  now += 1_000;
+  const stop = createFakeMessage({ guildId: "g1", content: "that's all" });
+  await handleMessage(stop.message, deps);
+  assert.equal(calls.length, 1);
+  assert.equal(stop.sent.length, 0);
+
+  now += 1_000;
+  const ignored = createFakeMessage({ guildId: "g1", content: "follow-up" });
+  await handleMessage(ignored.message, deps);
+  assert.equal(calls.length, 1);
+});
+
+test("limits follow-ups per conversation window", async () => {
+  let now = 1_000;
+  const { deps, calls } = createDeps({
+    config: { conversationMaxFollowUps: 1 },
+    now: () => now,
+  });
+  const ping = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> hey",
+    mentions: [{ id: "bot1" }],
+  });
+  await handleMessage(ping.message, deps);
+  assert.equal(calls.length, 1);
+
+  now += 1_000;
+  const first = createFakeMessage({ guildId: "g1", content: "first follow-up" });
+  await handleMessage(first.message, deps);
+  assert.equal(calls.length, 2);
+
+  now += 1_000;
+  const second = createFakeMessage({ guildId: "g1", content: "second follow-up" });
+  await handleMessage(second.message, deps);
+  assert.equal(calls.length, 2);
+});
+
+test("stays silent on irrelevant ambient messages", async () => {
+  const { deps, calls } = createDeps({
+    config: { proactiveReplies: true, proactiveChance: 1, proactiveCooldownMs: 0 },
+    random: () => 0,
+    chat: async () => ({ content: "[silence]", model: "m" }),
+  });
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "does anyone know a good pizza place around here?",
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.equal(sent.length, 0);
+});
+
+test("can chime in when an ambient reply is relevant", async () => {
+  const { deps, calls } = createDeps({
+    config: { proactiveReplies: true, proactiveChance: 1, proactiveCooldownMs: 0 },
+    random: () => 0,
+    chat: async () => ({ content: "the place on fifth is pretty good", model: "m" }),
+  });
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "does anyone know a good pizza place around here?",
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.equal(sent[0]?.content, "the place on fifth is pretty good");
+});
+
+test("respects the ambient cooldown", async () => {
+  let now = 1_000;
+  const { deps, calls } = createDeps({
+    config: { proactiveReplies: true, proactiveChance: 1, proactiveCooldownMs: 60_000 },
+    random: () => 0,
+    now: () => now,
+    chat: async () => ({ content: "[silence]", model: "m" }),
+  });
+  const first = createFakeMessage({ guildId: "g1", content: "this is the first long message" });
+  await handleMessage(first.message, deps);
+  assert.equal(calls.length, 1);
+
+  now += 1_000;
+  const second = createFakeMessage({ guildId: "g1", content: "this is another long message" });
+  await handleMessage(second.message, deps);
+  assert.equal(calls.length, 1);
 });
 
 test("can disable the conversation window", async () => {

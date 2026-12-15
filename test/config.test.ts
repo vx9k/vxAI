@@ -37,8 +37,13 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.botName, "vxai");
   assert.equal(config.respondToName, true);
   assert.equal(config.conversationWindowMs, 5000);
+  assert.equal(config.conversationMaxFollowUps, 2);
+  assert.equal(config.proactiveReplies, false);
+  assert.equal(config.proactiveChance, 0.05);
+  assert.equal(config.proactiveCooldownMs, 600_000);
   assert.equal(config.multiMessageReplies, true);
   assert.equal(config.maxReplyMessages, 3);
+  assert.equal(config.multiMessageMinChars, 240);
   assert.equal(config.replyDelayMs, 700);
   assert.equal(config.respondToAll, false);
   assert.equal(config.respondToBridgedMessages, false);
@@ -80,8 +85,13 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
     BOT_NAME: "helper",
     RESPOND_TO_NAME: "false",
     CONVERSATION_WINDOW_MS: "2500",
+    CONVERSATION_MAX_FOLLOWUPS: "4",
+    PROACTIVE_REPLIES: "true",
+    PROACTIVE_CHANCE: "0.25",
+    PROACTIVE_COOLDOWN_MS: "30000",
     MULTI_MESSAGE_REPLIES: "false",
     MAX_REPLY_MESSAGES: "2",
+    MULTI_MESSAGE_MIN_CHARS: "100",
     REPLY_DELAY_MS: "0",
     RESPOND_TO_ALL: "yes",
     ALLOWED_GUILD_IDS: "g1, g2 ,, ",
@@ -120,8 +130,13 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
   assert.equal(config.botName, "helper");
   assert.equal(config.respondToName, false);
   assert.equal(config.conversationWindowMs, 2500);
+  assert.equal(config.conversationMaxFollowUps, 4);
+  assert.equal(config.proactiveReplies, true);
+  assert.equal(config.proactiveChance, 0.25);
+  assert.equal(config.proactiveCooldownMs, 30_000);
   assert.equal(config.multiMessageReplies, false);
   assert.equal(config.maxReplyMessages, 2);
+  assert.equal(config.multiMessageMinChars, 100);
   assert.equal(config.replyDelayMs, 0);
   assert.equal(config.respondToAll, true);
   assert.deepEqual([...config.allowedGuildIds], ["g1", "g2"]);
@@ -158,6 +173,7 @@ test("rejects invalid values without echoing secrets", () => {
   assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_ALL: "maybe" }), /RESPOND_TO_ALL/);
   assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_NAME: "maybe" }), /RESPOND_TO_NAME/);
   assert.throws(() => loadConfig({ ...baseEnv, CONVERSATION_WINDOW_MS: "99999" }), /CONVERSATION_WINDOW_MS/);
+  assert.throws(() => loadConfig({ ...baseEnv, PROACTIVE_CHANCE: "2" }), /PROACTIVE_CHANCE/);
   assert.throws(() => loadConfig({ ...baseEnv, MAX_REPLY_MESSAGES: "9" }), /MAX_REPLY_MESSAGES/);
   assert.throws(() => loadConfig({ ...baseEnv, REPLY_DELAY_MS: "-1" }), /REPLY_DELAY_MS/);
   assert.throws(() => loadConfig({ ...baseEnv, LOG_LEVEL: "verbose" }), /LOG_LEVEL/);

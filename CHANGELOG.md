@@ -2,6 +2,19 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.15.0] — 2026-12-15
+
+### Added
+
+- `!stop` / `!bye` / `!enough` and natural stop phrases end a conversation and mute the channel until the next direct ping.
+- `CONVERSATION_MAX_FOLLOWUPS` caps follow-ups per conversation window.
+- Contextual proactive replies (`PROACTIVE_REPLIES`, `PROACTIVE_CHANCE`, `PROACTIVE_COOLDOWN_MS`): the model can return `[silence]` instead of joining a conversation.
+- `MULTI_MESSAGE_MIN_CHARS` keeps short replies in one message.
+
+### Changed
+
+- Bridged conversation windows are keyed by webhook + bridge username, so one Discord user does not open a window for everyone.
+
 ## [0.14.0] — 2026-12-15
 
 ### Added

@@ -3,10 +3,10 @@
  * Blank lines inside ``` code fences are preserved, and extra blocks are
  * merged into the final message instead of being dropped.
  */
-export function splitForChat(text: string, maxMessages = 3): string[] {
+export function splitForChat(text: string, maxMessages = 3, minChars = 0): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
-  if (maxMessages <= 1) return [trimmed];
+  if (maxMessages <= 1 || trimmed.length < minChars) return [trimmed];
 
   const blocks: string[] = [];
   let current: string[] = [];

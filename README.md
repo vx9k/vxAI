@@ -109,12 +109,17 @@ History is persisted in `./data` on the host.
 | `!pin` / `!unpin` | Pin or unpin the message you replied to |
 | `!react <emoji>` | React to the message you replied to (or the command message) |
 | `!search <query>` (also `!recall`) | Search recent messages through Fluxer's search API |
+| `!stop` (also `!bye`, `!enough`) | End the conversation and mute the channel until you ping again |
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
 
 Name triggers are deliberately conservative: a bare `vxai`, a greeting such as “hey vxai”, a name at the start with punctuation, or a name followed by a question/second-person word. Ordinary mentions like “vxai is a bot” do not trigger. Change `BOT_NAME` or set `RESPOND_TO_NAME=false` if you want this off.
 
-Once a user gets the bot's attention (mention, name, or reply), that user gets a **5-second conversation window** in the channel. Follow-up messages in that window are answered without another ping, and each follow-up refreshes the window. Other users and other channels are separate. Set `CONVERSATION_WINDOW_MS=0` to disable it.
+Once a user gets the bot's attention (mention, name, or reply), that user gets a **5-second conversation window** in the channel. Follow-up messages in that window are answered without another ping, and each follow-up refreshes the window. Follow-ups are capped by `CONVERSATION_MAX_FOLLOWUPS` (default 2) so a window cannot turn into endless back-and-forth. Other users and other channels are separate.
+
+To end a conversation early, use `!stop` (or `!bye` / `!enough`) or a clear phrase such as “that’s all”, “stop replying”, or “please stop”. Commands send a short acknowledgement; natural phrases end silently. The channel stays muted until someone pings the bot again. Set `CONVERSATION_WINDOW_MS=0` to disable windows entirely.
+
+Bridged Discord messages use the webhook plus the bridge username as the window key, so one Discord user’s ping does not open a window for every user in the bridge channel.
 
 ### Memory and capabilities
 
@@ -129,6 +134,12 @@ Memory commands:
 - `!memory` — show active/archive counts, summary status, facts and token estimate
 
 If `MEMORY_SUMMARY=true`, archived messages are summarized in batches. Relevant archived messages are retrieved by keyword overlap (`MEMORY_RETRIEVAL_LIMIT`). Summaries, facts and retrieved snippets are appended to the system prompt as a `memory context` block.
+
+### Contextual proactive replies
+
+Set `PROACTIVE_REPLIES=true` to let the model occasionally consider joining a conversation it was not addressed in. It is off by default because this is the easiest way to make a bot feel crowded.
+
+When enabled, an eligible unaddressed message is sampled (`PROACTIVE_CHANCE`, default 5%) after the per-channel `PROACTIVE_COOLDOWN_MS` has passed. The model gets the recent context and must either write a short, relevant reply or output exactly `[silence]`. Silence means no message and no memory write. Proactive replies do not open conversation windows and are never used in DMs, muted channels, `RESPOND_TO_ALL` mode, or active threads.
 
 ### Images and OCR
 
@@ -237,8 +248,13 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `BOT_NAME` | | `vxai` | Name used for text triggers |
 | `RESPOND_TO_NAME` | | `true` | Respond to clear name vocatives |
 | `CONVERSATION_WINDOW_MS` | | `5000` | Keep replying to the same user for this long after a trigger (`0` disables) |
-| `MULTI_MESSAGE_REPLIES` | | `true` | Split replies at blank lines into separate messages |
+| `CONVERSATION_MAX_FOLLOWUPS` | | `2` | Max follow-ups per window before a new ping is needed (`0` = unlimited) |
+| `PROACTIVE_REPLIES` | | `false` | Let the model occasionally decide whether to chime in unprompted |
+| `PROACTIVE_CHANCE` | | `0.05` | Chance to evaluate an eligible unaddressed message |
+| `PROACTIVE_COOLDOWN_MS` | | `600000` | Per-channel cooldown for proactive evaluation |
+| `MULTI_MESSAGE_REPLIES` | | `true` | Split longer replies at blank lines into separate messages |
 | `MAX_REPLY_MESSAGES` | | `3` | Max natural messages per reply (`1`–`5`) |
+| `MULTI_MESSAGE_MIN_CHARS` | | `240` | Replies shorter than this stay as one message |
 | `REPLY_DELAY_MS` | | `700` | Typing pause between those messages |
 | `RESPOND_TO_ALL` | | `false` | Reply to every visible guild message |
 | `RESPOND_TO_BRIDGED_MESSAGES` | | `false` | Answer Discord→Fluxer messages relayed as webhooks |

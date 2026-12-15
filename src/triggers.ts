@@ -1,3 +1,27 @@
+const STOP_PHRASES = new Set([
+  "stop",
+  "stop it",
+  "stop replying",
+  "stop talking",
+  "stop responding",
+  "that's all",
+  "thats all",
+  "that is all",
+  "enough",
+  "no more",
+  "bye",
+  "goodbye",
+  "shut up",
+  "please stop",
+  "leave me alone",
+  "go away",
+  "we're done",
+  "were done",
+  "im done",
+  "i'm done",
+  "cancel",
+]);
+
 export interface ParsedCommand {
   name: string;
   args: string;
@@ -50,6 +74,28 @@ export function shouldRespond(input: TriggerInput): boolean {
  * Only clear vocatives trigger: greetings, a name at the start with punctuation,
  * or a name followed by a second-person/question word.
  */
+function normalizePhrase(content: string): string {
+  return content
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Detect an explicit request to stop the current conversation. */
+export function isStopPhrase(content: string, botName = ""): boolean {
+  const phrase = normalizePhrase(content);
+  if (STOP_PHRASES.has(phrase)) return true;
+
+  for (const stop of STOP_PHRASES) {
+    if (stop.includes(" ") && phrase.includes(stop)) return true;
+  }
+
+  const name = normalizePhrase(botName);
+  if (!name) return false;
+  return phrase === `stop ${name}` || phrase === `${name} stop`;
+}
+
 export function isNameAddress(content: string, name: string): boolean {
   const normalizedName = name.trim().toLowerCase();
   if (!normalizedName) return false;

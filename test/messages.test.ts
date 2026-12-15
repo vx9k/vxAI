@@ -19,3 +19,7 @@ test("returns one block when splitting is disabled or there are no blank lines",
   assert.deepEqual(splitForChat("no blank lines here", 3), ["no blank lines here"]);
   assert.deepEqual(splitForChat("   ", 3), []);
 });
+
+test("keeps short replies in one message when a minimum is set", () => {
+  assert.deepEqual(splitForChat("first\n\nsecond", 3, 200), ["first\n\nsecond"]);
+});

@@ -4,7 +4,7 @@ import { buildMemoryContext, estimateTokens, retrieveArchived, trimHistory } fro
 import { formatUptime } from "./format.js";
 import { filterStaleCapabilityClaims } from "./history.js";
 import { splitForChat } from "./messages.js";
-import { composeSystemPrompt } from "./prompt.js";
+import { AMBIENT_INSTRUCTION, composeSystemPrompt } from "./prompt.js";
 import { executeToolCall, TOOL_DEFINITIONS, type ToolContext } from "./tools.js";
 import {
   extractImageCandidates,
@@ -23,6 +23,7 @@ import {
   formatUserContent,
   isAllowedScope,
   isNameAddress,
+  isStopPhrase,
   parseCommand,
   shouldRespond,
   splitMessage,
@@ -34,6 +35,11 @@ export interface AIClient {
   chat(request: ChatRequest): Promise<ChatResult>;
 }
 
+export interface ConversationWindow {
+  until: number;
+  followUps: number;
+}
+
 export interface BotDeps {
   config: AppConfig;
   client: Client;
@@ -43,8 +49,11 @@ export interface BotDeps {
   rateLimiter: RateLimiter;
   queue: KeyedQueue;
   activeThreads: Set<string>;
-  conversationWindows: Map<string, number>;
+  conversationWindows: Map<string, ConversationWindow>;
+  mutedChannels: Set<string>;
+  proactiveCooldowns: Map<string, number>;
   now: () => number;
+  random: () => number;
   resolveImages: (candidates: ImageCandidate[], maxImages: number) => Promise<ImageAttachment[]>;
 }
 
@@ -67,10 +76,17 @@ const COMMAND_HELP: readonly CommandHelp[] = [
   { names: ["search", "recall"], usage: " <query>", description: "search recent messages" },
   { names: ["remember"], usage: " <fact>", description: "remember a durable fact; prefix with 'me' for a user fact" },
   { names: ["memory"], description: "show memory, summary and context stats" },
+  { names: ["stop", "bye", "enough"], description: "stop replying in this channel until you ping me again" },
 ];
 
 const HUMAN_COMMANDS = new Set(COMMAND_HELP.flatMap((entry) => entry.names));
 const MAX_LOCAL_TOOL_STEPS = 4;
+
+function conversationKey(message: Message): string {
+  return message.webhookId
+    ? `${message.channelId}:webhook:${message.webhookId}:${message.author.username.toLowerCase()}`
+    : `${message.channelId}:${message.author.id}`;
+}
 
 /** Create the Fluxer client, using instance discovery for self-hosted instances. */
 export async function createFluxerClient(config: AppConfig): Promise<Client> {
@@ -104,6 +120,7 @@ export function helpText(config: AppConfig): string {
     "",
     "talk to me in dms, mention me, reply to one of my messages, or just say my name.",
     "after you get my attention, keep talking for a few seconds without pinging me again.",
+    `say stop or use \`${p}stop\` to end the conversation.`,
     "",
     "**commands**",
     ...commandLines,
@@ -226,7 +243,7 @@ async function maybeUpdateSummary(message: Message, deps: BotDeps): Promise<void
 }
 
 async function handleCommand(message: Message, command: { name: string; args: string }, deps: BotDeps): Promise<boolean> {
-  const { config, memory, logger, client } = deps;
+  const { config, memory, logger, client, conversationWindows, activeThreads } = deps;
   if (!HUMAN_COMMANDS.has(command.name)) return false;
 
   switch (command.name) {
@@ -337,6 +354,15 @@ async function handleCommand(message: Message, command: { name: string; args: st
       }
       return true;
     }
+    case "stop":
+    case "bye":
+    case "enough": {
+      conversationWindows.delete(conversationKey(message));
+      activeThreads.delete(message.channelId);
+      deps.mutedChannels.add(message.channelId);
+      await safeReply(message, "okay, stopping.", logger);
+      return true;
+    }
     case "search":
     case "recall": {
       const query = command.args.trim() || message.referencedMessage?.content?.trim() || "";
@@ -441,7 +467,10 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     queue,
     activeThreads,
     conversationWindows,
+    mutedChannels,
+    proactiveCooldowns,
     now,
+    random,
     resolveImages,
   } = deps;
   const botUser = client.user;
@@ -464,13 +493,19 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     message.mentions.some((user) => user.id === botUser.id) || mentionPattern.test(message.content);
   const named = config.respondToName && isNameAddress(message.content, config.botName);
   const repliedToBot = message.referencedMessage?.author.id === botUser.id;
+  const directTrigger = mentioned || named || repliedToBot;
+  if (directTrigger) mutedChannels.delete(message.channelId);
   const nowMs = now();
-  for (const [key, until] of conversationWindows) {
-    if (until <= nowMs) conversationWindows.delete(key);
+  for (const [key, window] of conversationWindows) {
+    if (window.until <= nowMs) conversationWindows.delete(key);
   }
-  const conversationKey = `${message.channelId}:${message.author.id}`;
+  const key = conversationKey(message);
+  const activeWindow = conversationWindows.get(key);
   const inConversationWindow =
-    config.conversationWindowMs > 0 && (conversationWindows.get(conversationKey) ?? 0) > nowMs;
+    config.conversationWindowMs > 0 &&
+    !!activeWindow &&
+    activeWindow.until > nowMs &&
+    (config.conversationMaxFollowUps <= 0 || activeWindow.followUps < config.conversationMaxFollowUps);
 
   const trigger: TriggerInput = {
     isDM,
@@ -494,10 +529,45 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   const command = parseCommand(trimmedContent, config.prefix);
   if (command && (await handleCommand(message, command, deps))) return;
 
-  if (!shouldRespond(trigger)) return;
+  let text = stripBotMention(message.content, botUser.id);
+  if (
+    isStopPhrase(text, config.botName) &&
+    (directTrigger || inConversationWindow || activeThreads.has(message.channelId))
+  ) {
+    conversationWindows.delete(key);
+    activeThreads.delete(message.channelId);
+    mutedChannels.add(message.channelId);
+    return;
+  }
 
-  if (!isDM && config.conversationWindowMs > 0) {
-    conversationWindows.set(conversationKey, nowMs + config.conversationWindowMs);
+  if (mutedChannels.has(message.channelId) && !directTrigger) return;
+
+  const directResponse = shouldRespond(trigger);
+  const ambient =
+    !directResponse &&
+    config.proactiveReplies &&
+    !isDM &&
+    !isBridged &&
+    !mutedChannels.has(message.channelId) &&
+    !config.respondToAll &&
+    !activeThreads.has(message.channelId) &&
+    text.trim().length >= 12 &&
+    (proactiveCooldowns.get(message.channelId) === undefined ||
+      nowMs - (proactiveCooldowns.get(message.channelId) ?? 0) >= config.proactiveCooldownMs) &&
+    random() < config.proactiveChance;
+
+  if (!directResponse && !ambient) return;
+  if (ambient) proactiveCooldowns.set(message.channelId, nowMs);
+
+  if (!isDM && !ambient && config.conversationWindowMs > 0) {
+    if (directTrigger) {
+      conversationWindows.set(key, { until: nowMs + config.conversationWindowMs, followUps: 0 });
+    } else if (inConversationWindow) {
+      conversationWindows.set(key, {
+        until: nowMs + config.conversationWindowMs,
+        followUps: (activeWindow?.followUps ?? 0) + 1,
+      });
+    }
   }
 
   const attachmentCandidates: AttachmentLike[] = [
@@ -510,7 +580,6 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     config.maxInputImageBytes,
   );
 
-  let text = stripBotMention(message.content, botUser.id);
   if (!text) {
     if (inputImages.length > 0) {
       text = "(sent an image)";
@@ -566,8 +635,8 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       retrieved: retrieveArchived(memory.archived(message.channelId), text, config.memoryRetrievalLimit),
     });
     const systemContent = `${composeSystemPrompt(config.systemPrompt, config.insultResponse)}${
-      memoryContext ? `\n\n${memoryContext}` : ""
-    }`;
+      ambient ? ` ${AMBIENT_INSTRUCTION}` : ""
+    }${memoryContext ? `\n\n${memoryContext}` : ""}`;
     const userMessageContent: ChatContent =
       inputImages.length > 0
         ? [
@@ -594,15 +663,19 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
           maxTokens: config.maxTokens,
           sessionId: message.channelId,
           reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
-          serverTools: {
-            names: [...config.openrouterServerTools],
-            webSearch: {
-              maxResults: config.openrouterWebSearchMaxResults,
-              maxUses: config.openrouterWebSearchMaxUses,
-            },
-            maxToolCalls: config.openrouterMaxToolCalls,
-          },
-          tools: TOOL_DEFINITIONS,
+          ...(ambient
+            ? {}
+            : {
+                serverTools: {
+                  names: [...config.openrouterServerTools],
+                  webSearch: {
+                    maxResults: config.openrouterWebSearchMaxResults,
+                    maxUses: config.openrouterWebSearchMaxUses,
+                  },
+                  maxToolCalls: config.openrouterMaxToolCalls,
+                },
+                tools: TOOL_DEFINITIONS,
+              }),
         });
 
         if (!result.toolCalls?.length) break;
@@ -628,7 +701,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
           maxTokens: config.maxTokens,
           sessionId: message.channelId,
           reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
-          tools: TOOL_DEFINITIONS,
+          ...(ambient ? {} : { tools: TOOL_DEFINITIONS }),
           toolChoice: "none",
         });
       }
@@ -645,6 +718,11 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
           : "i'm having trouble thinking right now. please try again in a moment.",
         logger,
       );
+      return;
+    }
+
+    if (ambient && /^\[?\s*silence\s*\]?\.?$/i.test(result.content.trim())) {
+      logger.debug("Stayed silent on an ambient message", { channelId: message.channelId });
       return;
     }
 
@@ -681,9 +759,10 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     });
 
     try {
-      const replyParts = config.multiMessageReplies
-        ? splitForChat(replyText, config.maxReplyMessages)
-        : [replyText];
+      const replyParts =
+        config.multiMessageReplies && !ambient
+          ? splitForChat(replyText, config.maxReplyMessages, config.multiMessageMinChars)
+          : [replyText];
       const chunks = replyParts.flatMap((part) => splitMessage(part));
       await replyChunks(message, chunks, images, config.replyDelayMs);
     } catch (error) {

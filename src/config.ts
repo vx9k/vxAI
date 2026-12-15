@@ -62,8 +62,13 @@ export interface AppConfig {
   botName: string;
   respondToName: boolean;
   conversationWindowMs: number;
+  conversationMaxFollowUps: number;
+  proactiveReplies: boolean;
+  proactiveChance: number;
+  proactiveCooldownMs: number;
   multiMessageReplies: boolean;
   maxReplyMessages: number;
+  multiMessageMinChars: number;
   replyDelayMs: number;
   respondToAll: boolean;
   respondToBridgedMessages: boolean;
@@ -252,8 +257,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     botName: optional(env, "BOT_NAME") ?? "vxai",
     respondToName: boolValue(env, "RESPOND_TO_NAME", true),
     conversationWindowMs: intValue(env, "CONVERSATION_WINDOW_MS", 5000, 0, 60_000),
+    conversationMaxFollowUps: intValue(env, "CONVERSATION_MAX_FOLLOWUPS", 2, 0, 10),
+    proactiveReplies: boolValue(env, "PROACTIVE_REPLIES", false),
+    proactiveChance: floatValue(env, "PROACTIVE_CHANCE", 0.05, 0, 1),
+    proactiveCooldownMs: intValue(env, "PROACTIVE_COOLDOWN_MS", 600_000, 0, 3_600_000),
     multiMessageReplies: boolValue(env, "MULTI_MESSAGE_REPLIES", true),
     maxReplyMessages: intValue(env, "MAX_REPLY_MESSAGES", 3, 1, 5),
+    multiMessageMinChars: intValue(env, "MULTI_MESSAGE_MIN_CHARS", 240, 0, 2000),
     replyDelayMs: intValue(env, "REPLY_DELAY_MS", 700, 0, 5000),
     respondToAll: boolValue(env, "RESPOND_TO_ALL", false),
     respondToBridgedMessages: boolValue(env, "RESPOND_TO_BRIDGED_MESSAGES", false),
