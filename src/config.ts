@@ -48,6 +48,9 @@ export interface AppConfig {
   storePath: string | null;
   prefix: string;
   respondToAll: boolean;
+  respondToBridgedMessages: boolean;
+  bridgeRespondToAll: boolean;
+  bridgeWebhookIds: Set<string>;
   allowedGuildIds: Set<string>;
   allowedChannelIds: Set<string>;
   rateLimitPerMinute: number;
@@ -199,6 +202,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     storePath,
     prefix: optional(env, "BOT_PREFIX") ?? "!",
     respondToAll: boolValue(env, "RESPOND_TO_ALL", false),
+    respondToBridgedMessages: boolValue(env, "RESPOND_TO_BRIDGED_MESSAGES", false),
+    bridgeRespondToAll: boolValue(env, "BRIDGE_RESPOND_TO_ALL", false),
+    bridgeWebhookIds: listValue(env, "BRIDGE_WEBHOOK_IDS"),
     allowedGuildIds: listValue(env, "ALLOWED_GUILD_IDS"),
     allowedChannelIds: listValue(env, "ALLOWED_CHANNEL_IDS"),
     rateLimitPerMinute: intValue(env, "RATE_LIMIT_PER_MINUTE", 8, 0, 1000),

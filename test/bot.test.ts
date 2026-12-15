@@ -125,6 +125,9 @@ function createDeps(
     storePath: null,
     prefix: "!",
     respondToAll: false,
+    respondToBridgedMessages: false,
+    bridgeRespondToAll: false,
+    bridgeWebhookIds: new Set(),
     allowedGuildIds: new Set(),
     allowedChannelIds: new Set(),
     rateLimitPerMinute: 8,
@@ -178,6 +181,61 @@ test("ignores messages from bots and webhooks", async () => {
 
   const webhookMessage = createFakeMessage({ webhookId: "w1" });
   await handleMessage(webhookMessage.message, deps);
+  assert.equal(calls.length, 0);
+});
+
+test("can reply to bridged webhook messages when enabled", async () => {
+  const { deps, calls } = createDeps({ config: { respondToBridgedMessages: true } });
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    webhookId: "w1",
+    authorBot: true,
+    mentions: [],
+    content: "<@bot1> hello from discord",
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.messages[1]?.content, "[ada]: hello from discord");
+  assert.equal(sent[0]?.kind, "reply");
+});
+
+test("can answer every bridged message without a mention", async () => {
+  const { deps, calls } = createDeps({
+    config: { respondToBridgedMessages: true, bridgeRespondToAll: true },
+  });
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    webhookId: "w1",
+    authorBot: true,
+    content: "hello from discord",
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.equal(sent[0]?.kind, "reply");
+});
+
+test("only replies to allowlisted bridge webhooks", async () => {
+  const { deps, calls } = createDeps({
+    config: { respondToBridgedMessages: true, bridgeWebhookIds: new Set(["w2"]) },
+  });
+
+  const wrong = createFakeMessage({ guildId: "g1", webhookId: "w1", content: "<@bot1> hi" });
+  await handleMessage(wrong.message, deps);
+  assert.equal(calls.length, 0);
+
+  const allowed = createFakeMessage({ guildId: "g1", webhookId: "w2", content: "<@bot1> hi" });
+  await handleMessage(allowed.message, deps);
+  assert.equal(calls.length, 1);
+});
+
+test("still ignores regular bot accounts when bridge support is enabled", async () => {
+  const { deps, calls } = createDeps({ config: { respondToBridgedMessages: true } });
+  const { message } = createFakeMessage({ guildId: "g1", authorBot: true, content: "<@bot1> hi" });
+  await handleMessage(message, deps);
   assert.equal(calls.length, 0);
 });
 

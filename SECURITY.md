@@ -54,6 +54,7 @@ vxAI is a self-hosted bot. The operator is responsible for the host and credenti
 - **Mention safety**: replies are sent with mention parsing disabled and reply pings suppressed.
 - **Image attachments**: when the model emits `image: <url>`, vxAI accepts only HTTPS URLs on public hosts. Direct images need a known extension (`.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.avif`). For page URLs it fetches the HTML with a 10s timeout and 2 MB limit, extracts `og:image`/`twitter:image`/`image_src`/first `<img>`, and re-validates the result. localhost, private IPs, credentials in URLs and non-image URLs are rejected. Fluxer fetches the final attachment URL. Image generation is not enabled.
 - **Access control**: use `ALLOWED_GUILD_IDS` and `ALLOWED_CHANNEL_IDS` to restrict where the bot runs, and keep `RESPOND_TO_ALL=false` unless you really want it.
+- **Bridge webhooks**: `RESPOND_TO_BRIDGED_MESSAGES` is off by default. When enabled, vxAI accepts messages from webhooks (Discord bridges and any other webhook in scope). Use `BRIDGE_WEBHOOK_IDS` to limit this to your bridge. Make sure the bridge has loop protection and does not echo the bot's replies back into Fluxer indefinitely.
 - **Token rotation**: if a token or key is exposed, rotate it immediately in Fluxer / OpenRouter. Rotating the Fluxer bot token ends its gateway sessions.
 
 ## Dependencies

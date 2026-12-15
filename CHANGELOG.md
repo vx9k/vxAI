@@ -2,6 +2,14 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] — 2026-12-15
+
+### Added
+
+- Discord bridge support: `RESPOND_TO_BRIDGED_MESSAGES` lets the bot answer Discord→Fluxer messages relayed as webhooks, with optional `BRIDGE_WEBHOOK_IDS` allowlisting.
+- `BRIDGE_RESPOND_TO_ALL` answers every bridged message without needing a mention or reply.
+- Mention detection falls back to raw `<@bot-id>` text for bridged messages that lack hydrated mentions.
+
 ## [0.5.0] — 2026-12-15
 
 ### Added

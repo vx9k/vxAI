@@ -27,6 +27,9 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.storePath, "data/memory.json");
   assert.equal(config.prefix, "!");
   assert.equal(config.respondToAll, false);
+  assert.equal(config.respondToBridgedMessages, false);
+  assert.equal(config.bridgeRespondToAll, false);
+  assert.deepEqual([...config.bridgeWebhookIds], []);
   assert.equal(config.rateLimitPerMinute, 8);
   assert.equal(config.logLevel, "info");
   assert.equal(config.fluxerInstanceOrigin, null);
@@ -111,6 +114,22 @@ test("default companion prompt is reliable, lowercase, anti-corporate-slop and k
   assert.match(prompt, /image: https:\/\//);
   assert.match(prompt, /cannot generate images/);
   assert.doesNotMatch(prompt, /ducks|socks/);
+});
+
+test("parses bridge support settings", () => {
+  const config = loadConfig({
+    ...baseEnv,
+    RESPOND_TO_BRIDGED_MESSAGES: "true",
+    BRIDGE_RESPOND_TO_ALL: "true",
+    BRIDGE_WEBHOOK_IDS: "w1, w2 ,, ",
+  });
+  assert.equal(config.respondToBridgedMessages, true);
+  assert.equal(config.bridgeRespondToAll, true);
+  assert.deepEqual([...config.bridgeWebhookIds], ["w1", "w2"]);
+  assert.throws(
+    () => loadConfig({ ...baseEnv, RESPOND_TO_BRIDGED_MESSAGES: "maybe" }),
+    /RESPOND_TO_BRIDGED_MESSAGES/,
+  );
 });
 
 test("parses and validates OpenRouter server tools", () => {

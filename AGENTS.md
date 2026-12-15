@@ -54,6 +54,7 @@ test/             one test file per module (strict TypeScript)
 ## Conventions
 
 - Keep runtime dependencies minimal. `@fluxerjs/core` is currently the only runtime dependency; OpenRouter is called with native `fetch`.
+- Bridge support is opt-in (`RESPOND_TO_BRIDGED_MESSAGES`, optional `BRIDGE_WEBHOOK_IDS`). Bridged Discord messages arrive as Fluxer webhooks; when enabled they bypass the webhook/bot ignore path. Keep regular bot accounts ignored, and be careful about webhook loops when changing this logic.
 - Default model/reasoning lives in `src/config.ts` (`deepseek/deepseek-v4.1-flash`, `low`, hidden reasoning). The default persona in `DEFAULT_SYSTEM_PROMPT` is a reliable, thoughtful companion: all lowercase, zero emojis, no corporate ai-slop, honest about uncertainty, optional single kaomoji, and one direct image URL when a picture is requested. Canned bot replies follow the same lowercase, emoji-free style.
 - Use dependency injection for testability (e.g. `OpenRouterClient` accepts `fetchImpl`/`sleep`; `handleMessage` takes `BotDeps`).
 - Keep the test suite hermetic: no real network calls, no real tokens, no writes outside temp dirs. Tests must not require Fluxer/OpenRouter credentials.

@@ -12,6 +12,7 @@ Licensed under [AGPL-3.0-or-later](LICENSE).
 - 🖼️ **Sends images directly** — when the model finds a good image URL or a page with a main image, the bot attaches the image to the Fluxer reply instead of just linking it
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
 - 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
+- 🌉 **Bridge-aware** — can optionally answer Discord→Fluxer messages relayed through webhooks (Bifröst/Fluxcord)
 - 🔀 **Any OpenRouter model** — change `OPENROUTER_MODEL`, thinking effort and server tools, with retries, timeouts, and optional attribution headers
 - 🛡️ **Safety controls** — startup API-key validation, guild/channel allowlists, per-user rate limiting, input clipping, no mention pings, and no leaking of secrets
 - 🔌 **Self-hosted Fluxer support** — instance discovery via `/.well-known/fluxer` when `FLUXER_INSTANCE_ORIGIN` is set
@@ -103,6 +104,24 @@ History is persisted in `./data` on the host.
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
 
+### Discord bridge support
+
+Bridges such as [Bifröst](https://github.com/KartoffelChipss/bifrost) and [Fluxcord](https://github.com/Fluxcord-Bot/core) mirror Discord messages into Fluxer as **webhook messages**. vxAI ignores those by default.
+
+Enable bridge replies with:
+
+```env
+RESPOND_TO_BRIDGED_MESSAGES=true
+# optional: answer every bridged message, not just mentions/replies/commands
+BRIDGE_RESPOND_TO_ALL=false
+# optional: restrict to your bridge's webhook IDs
+BRIDGE_WEBHOOK_IDS=123456789012345678,987654321098765432
+```
+
+When enabled, bridged messages are treated like normal guild messages: mentions, replies, `!commands`, and `RESPOND_TO_ALL` all work. Mention detection also checks the raw `<@bot-id>` text, so it still triggers when a bridge does not hydrate `mentions`. Your bot's Fluxer reply is a normal reply, so the bridge can relay it back to Discord.
+
+If Discord users cannot mention the Fluxer bot, set `BRIDGE_RESPOND_TO_ALL=true` to answer every bridged message, reply to one of its bridged messages, or use commands such as `!help`. Keep an eye on bridge loop protection: the bridge should ignore bot messages or otherwise avoid echoing the bot back into Fluxer.
+
 ## Configuration
 
 All configuration is done through environment variables (see [`.env.example`](.env.example)).
@@ -133,6 +152,9 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `STORE_PATH` | | `data/memory.json` | Persistence file; `none`/empty = in-memory only |
 | `BOT_PREFIX` | | `!` | Command prefix |
 | `RESPOND_TO_ALL` | | `false` | Reply to every visible guild message |
+| `RESPOND_TO_BRIDGED_MESSAGES` | | `false` | Answer Discord→Fluxer messages relayed as webhooks |
+| `BRIDGE_RESPOND_TO_ALL` | | `false` | Answer every bridged message, not just triggers |
+| `BRIDGE_WEBHOOK_IDS` | | all | Comma-separated webhook allowlist for bridge replies |
 | `ALLOWED_GUILD_IDS` | | all | Comma-separated guild allowlist |
 | `ALLOWED_CHANNEL_IDS` | | all | Comma-separated channel allowlist (applies to DMs too) |
 | `RATE_LIMIT_PER_MINUTE` | | `8` | Per-user AI requests per minute (`0` disables) |

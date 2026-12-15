@@ -12,6 +12,7 @@ import type { ChatMessage, ChatRequest, ChatResult } from "./openrouter.js";
 import type { RateLimiter } from "./rate-limit.js";
 import {
   clipInput,
+  escapeRegExp,
   formatUserContent,
   isAllowedScope,
   parseCommand,
@@ -144,11 +145,20 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   const botUser = client.user;
   if (!botUser) return;
 
-  if (message.author.bot || message.author.id === botUser.id) return;
-  if (message.webhookId) return;
+  if (message.author.id === botUser.id) return;
+
+  const isBridged = message.webhookId !== null;
+  if (isBridged) {
+    if (!config.respondToBridgedMessages) return;
+    if (config.bridgeWebhookIds.size > 0 && !config.bridgeWebhookIds.has(message.webhookId ?? "")) return;
+  } else if (message.author.bot) {
+    return;
+  }
 
   const isDM = message.guildId === null;
-  const mentioned = message.mentions.some((user) => user.id === botUser.id);
+  const mentionPattern = new RegExp(`<@!?${escapeRegExp(botUser.id)}>`);
+  const mentioned =
+    message.mentions.some((user) => user.id === botUser.id) || mentionPattern.test(message.content);
   const repliedToBot = message.referencedMessage?.author.id === botUser.id;
 
   const trigger: TriggerInput = {
@@ -157,7 +167,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     channelId: message.channelId,
     mentioned,
     repliedToBot,
-    respondToAll: config.respondToAll,
+    respondToAll: config.respondToAll || (isBridged && config.bridgeRespondToAll),
     allowedGuildIds: config.allowedGuildIds,
     allowedChannelIds: config.allowedChannelIds,
   };
