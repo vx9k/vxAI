@@ -34,6 +34,7 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.logLevel, "info");
   assert.equal(config.botStatus, "online");
   assert.equal(config.botActivity, null);
+  assert.equal(config.insultResponse, "sassy");
   assert.equal(config.fluxerInstanceOrigin, null);
 });
 
@@ -59,6 +60,7 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
     LOG_LEVEL: "debug",
     BOT_STATUS: "idle",
     BOT_ACTIVITY: "thinking about cats",
+    INSULT_RESPONSE: "profane",
     FLUXER_INSTANCE_ORIGIN: "https://chat.example.com",
   });
 
@@ -81,6 +83,7 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
   assert.equal(config.logLevel, "debug");
   assert.equal(config.botStatus, "idle");
   assert.equal(config.botActivity, "thinking about cats");
+  assert.equal(config.insultResponse, "profane");
   assert.equal(config.fluxerInstanceOrigin, "https://chat.example.com");
 });
 
@@ -105,6 +108,7 @@ test("rejects invalid values without echoing secrets", () => {
   assert.throws(() => loadConfig({ ...baseEnv, LOG_LEVEL: "verbose" }), /LOG_LEVEL/);
   assert.throws(() => loadConfig({ ...baseEnv, RATE_LIMIT_PER_MINUTE: "-1" }), /RATE_LIMIT_PER_MINUTE/);
   assert.throws(() => loadConfig({ ...baseEnv, BOT_STATUS: "sleeping" }), /BOT_STATUS/);
+  assert.throws(() => loadConfig({ ...baseEnv, INSULT_RESPONSE: "slurs" }), /INSULT_RESPONSE/);
 });
 
 test("default companion prompt is reliable, lowercase, anti-corporate-slop and kaomoji-aware", () => {

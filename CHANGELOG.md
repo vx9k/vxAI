@@ -2,6 +2,13 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] — 2026-12-15
+
+### Added
+
+- `INSULT_RESPONSE` modes: `off`, `sassy` (default) and `profane` (non-hateful profanity such as “fuck you too”).
+- Prompt composition in `src/prompt.ts` with hard bans on slurs, hate speech, threats, sexual harassment and protected-trait attacks.
+
 ## [0.7.0] — 2026-12-15
 
 ### Added

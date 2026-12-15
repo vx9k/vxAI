@@ -110,6 +110,16 @@ History is persisted in `./data` on the host.
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
 
+### Insult responses
+
+vxAI is kind by default, but can clap back when someone insults it first:
+
+- `INSULT_RESPONSE=off` — no special comeback behaviour
+- `INSULT_RESPONSE=sassy` — one dry, sarcastic line
+- `INSULT_RESPONSE=profane` — one short, non-hateful insult, including blunt profanity such as “fuck you too”
+
+Slurs, hate speech, threats, sexual harassment and attacks on protected traits are never allowed. Slurs are never repeated back. The bot only responds when insulted first and disengages after one line.
+
 ### Fluxer API features
 
 Beyond chat, vxAI uses the Fluxer API for:
@@ -182,6 +192,7 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
 | `BOT_STATUS` | | `online` | Presence: `online`, `idle`, `dnd`, or `invisible` |
 | `BOT_ACTIVITY` | | — | Optional activity text shown under the bot's name |
+| `INSULT_RESPONSE` | | `sassy` | When insulted first: `off`, `sassy` (dry comebacks), or `profane` (non-hateful profanity) |
 
 ### Customising the companion
 

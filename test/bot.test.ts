@@ -150,6 +150,7 @@ function createDeps(
     logLevel: "silent",
     botStatus: "online",
     botActivity: null,
+    insultResponse: "off",
     ...overrides.config,
   };
 

@@ -1,6 +1,7 @@
 import { Client, EmbedBuilder, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
 import { formatUptime } from "./format.js";
+import { composeSystemPrompt } from "./prompt.js";
 import {
   extractImageCandidates,
   type ImageAttachment,
@@ -384,7 +385,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
 
     const history = memory.history(message.channelId);
     const messages: ChatMessage[] = [
-      { role: "system", content: config.systemPrompt },
+      { role: "system", content: composeSystemPrompt(config.systemPrompt, config.insultResponse) },
       ...history.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
       { role: "user", content: userContent },
     ];
