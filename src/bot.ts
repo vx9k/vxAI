@@ -43,6 +43,8 @@ export interface BotDeps {
   rateLimiter: RateLimiter;
   queue: KeyedQueue;
   activeThreads: Set<string>;
+  conversationWindows: Map<string, number>;
+  now: () => number;
   resolveImages: (candidates: ImageCandidate[], maxImages: number) => Promise<ImageAttachment[]>;
 }
 
@@ -101,6 +103,7 @@ export function helpText(config: AppConfig): string {
     "**vxai** — your reliable ai companion on fluxer",
     "",
     "talk to me in dms, mention me, reply to one of my messages, or just say my name.",
+    "after you get my attention, keep talking for a few seconds without pinging me again.",
     "",
     "**commands**",
     ...commandLines,
@@ -428,7 +431,19 @@ async function handleCommand(message: Message, command: { name: string; args: st
  * conversation memory and the OpenRouter call.
  */
 export async function handleMessage(message: Message, deps: BotDeps): Promise<void> {
-  const { config, client, memory, ai, logger, rateLimiter, queue, activeThreads, resolveImages } = deps;
+  const {
+    config,
+    client,
+    memory,
+    ai,
+    logger,
+    rateLimiter,
+    queue,
+    activeThreads,
+    conversationWindows,
+    now,
+    resolveImages,
+  } = deps;
   const botUser = client.user;
   if (!botUser) return;
 
@@ -449,6 +464,13 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     message.mentions.some((user) => user.id === botUser.id) || mentionPattern.test(message.content);
   const named = config.respondToName && isNameAddress(message.content, config.botName);
   const repliedToBot = message.referencedMessage?.author.id === botUser.id;
+  const nowMs = now();
+  for (const [key, until] of conversationWindows) {
+    if (until <= nowMs) conversationWindows.delete(key);
+  }
+  const conversationKey = `${message.channelId}:${message.author.id}`;
+  const inConversationWindow =
+    config.conversationWindowMs > 0 && (conversationWindows.get(conversationKey) ?? 0) > nowMs;
 
   const trigger: TriggerInput = {
     isDM,
@@ -456,6 +478,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     channelId: message.channelId,
     mentioned,
     named,
+    inConversationWindow,
     repliedToBot,
     respondToAll:
       config.respondToAll ||
@@ -472,6 +495,10 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   if (command && (await handleCommand(message, command, deps))) return;
 
   if (!shouldRespond(trigger)) return;
+
+  if (!isDM && config.conversationWindowMs > 0) {
+    conversationWindows.set(conversationKey, nowMs + config.conversationWindowMs);
+  }
 
   const attachmentCandidates: AttachmentLike[] = [
     ...[...message.attachments.values()],

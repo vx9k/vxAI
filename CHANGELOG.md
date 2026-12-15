@@ -2,6 +2,13 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.14.0] — 2026-12-15
+
+### Added
+
+- Five-second conversation windows: after a mention, name trigger or reply, the same user can keep talking in the channel without pinging again. Follow-ups refresh the window.
+- `CONVERSATION_WINDOW_MS` (default `5000`, `0` disables).
+
 ## [0.13.0] — 2026-12-15
 
 ### Added

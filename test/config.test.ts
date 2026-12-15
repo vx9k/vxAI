@@ -36,6 +36,7 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.prefix, "!");
   assert.equal(config.botName, "vxai");
   assert.equal(config.respondToName, true);
+  assert.equal(config.conversationWindowMs, 5000);
   assert.equal(config.multiMessageReplies, true);
   assert.equal(config.maxReplyMessages, 3);
   assert.equal(config.replyDelayMs, 700);
@@ -78,6 +79,7 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
     BOT_PREFIX: "/",
     BOT_NAME: "helper",
     RESPOND_TO_NAME: "false",
+    CONVERSATION_WINDOW_MS: "2500",
     MULTI_MESSAGE_REPLIES: "false",
     MAX_REPLY_MESSAGES: "2",
     REPLY_DELAY_MS: "0",
@@ -117,6 +119,7 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
   assert.equal(config.prefix, "/");
   assert.equal(config.botName, "helper");
   assert.equal(config.respondToName, false);
+  assert.equal(config.conversationWindowMs, 2500);
   assert.equal(config.multiMessageReplies, false);
   assert.equal(config.maxReplyMessages, 2);
   assert.equal(config.replyDelayMs, 0);
@@ -154,6 +157,7 @@ test("rejects invalid values without echoing secrets", () => {
   assert.throws(() => loadConfig({ ...baseEnv, OPENROUTER_TEMPERATURE: "3" }), /OPENROUTER_TEMPERATURE/);
   assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_ALL: "maybe" }), /RESPOND_TO_ALL/);
   assert.throws(() => loadConfig({ ...baseEnv, RESPOND_TO_NAME: "maybe" }), /RESPOND_TO_NAME/);
+  assert.throws(() => loadConfig({ ...baseEnv, CONVERSATION_WINDOW_MS: "99999" }), /CONVERSATION_WINDOW_MS/);
   assert.throws(() => loadConfig({ ...baseEnv, MAX_REPLY_MESSAGES: "9" }), /MAX_REPLY_MESSAGES/);
   assert.throws(() => loadConfig({ ...baseEnv, REPLY_DELAY_MS: "-1" }), /REPLY_DELAY_MS/);
   assert.throws(() => loadConfig({ ...baseEnv, LOG_LEVEL: "verbose" }), /LOG_LEVEL/);

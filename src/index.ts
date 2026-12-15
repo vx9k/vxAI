@@ -56,6 +56,8 @@ async function main(): Promise<void> {
     rateLimiter: new RateLimiter(config.rateLimitPerMinute),
     queue: new KeyedQueue(),
     activeThreads: new Set<string>(),
+    conversationWindows: new Map<string, number>(),
+    now: () => Date.now(),
     resolveImages: (candidates: ImageCandidate[], maxImages: number) =>
       resolveImageAttachments(candidates, maxImages),
   };

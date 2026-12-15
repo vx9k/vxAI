@@ -61,6 +61,7 @@ export interface AppConfig {
   prefix: string;
   botName: string;
   respondToName: boolean;
+  conversationWindowMs: number;
   multiMessageReplies: boolean;
   maxReplyMessages: number;
   replyDelayMs: number;
@@ -250,6 +251,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     prefix: optional(env, "BOT_PREFIX") ?? "!",
     botName: optional(env, "BOT_NAME") ?? "vxai",
     respondToName: boolValue(env, "RESPOND_TO_NAME", true),
+    conversationWindowMs: intValue(env, "CONVERSATION_WINDOW_MS", 5000, 0, 60_000),
     multiMessageReplies: boolValue(env, "MULTI_MESSAGE_REPLIES", true),
     maxReplyMessages: intValue(env, "MAX_REPLY_MESSAGES", 3, 1, 5),
     replyDelayMs: intValue(env, "REPLY_DELAY_MS", 700, 0, 5000),

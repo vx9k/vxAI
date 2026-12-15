@@ -19,6 +19,7 @@ function baseInput(overrides: Partial<TriggerInput> = {}): TriggerInput {
     channelId: "c1",
     mentioned: false,
     named: false,
+    inConversationWindow: false,
     repliedToBot: false,
     respondToAll: false,
     allowedGuildIds: new Set(),
@@ -73,6 +74,10 @@ test("isNameAddress only triggers on clear vocatives", () => {
 
 test("shouldRespond treats an addressed name as a trigger", () => {
   assert.equal(shouldRespond(baseInput({ named: true })), true);
+});
+
+test("shouldRespond accepts an active conversation window", () => {
+  assert.equal(shouldRespond(baseInput({ inConversationWindow: true })), true);
 });
 
 test("isAllowedScope ignores guild allowlist for DMs", () => {

@@ -12,7 +12,7 @@ Licensed under [AGPL-3.0-or-later](LICENSE).
 - 🖼️ **Sends images directly** — when the model finds a good image URL or a page with a main image, the bot attaches the image to the Fluxer reply instead of just linking it
 - 👁️ **Image recognition + OCR** — attached images and images in replied-to messages are passed to the vision model; ask what’s in them or ask it to read the text
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
-- 💬 **Natural triggers** — DMs, `@mentions`, replies, and clear name vocatives like “hey vxai, you there?”; optional `RESPOND_TO_ALL`
+- 💬 **Natural triggers** — DMs, `@mentions`, replies, and clear name vocatives like “hey vxai, you there?”; a short follow-up window lets a user continue without pinging again; optional `RESPOND_TO_ALL`
 - 💬 **Multi-message replies** — naturally splits longer answers into a few short messages with a typing pause
 - 🌉 **Bridge-aware** — can optionally answer Discord→Fluxer messages relayed through webhooks (Bifröst/Fluxcord)
 - 🧰 **Fluxer API features** — threads, pins, reactions, embeds, message search, presence, and typing indicators
@@ -113,6 +113,8 @@ History is persisted in `./data` on the host.
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
 
 Name triggers are deliberately conservative: a bare `vxai`, a greeting such as “hey vxai”, a name at the start with punctuation, or a name followed by a question/second-person word. Ordinary mentions like “vxai is a bot” do not trigger. Change `BOT_NAME` or set `RESPOND_TO_NAME=false` if you want this off.
+
+Once a user gets the bot's attention (mention, name, or reply), that user gets a **5-second conversation window** in the channel. Follow-up messages in that window are answered without another ping, and each follow-up refreshes the window. Other users and other channels are separate. Set `CONVERSATION_WINDOW_MS=0` to disable it.
 
 ### Memory and capabilities
 
@@ -234,6 +236,7 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `BOT_PREFIX` | | `!` | Command prefix |
 | `BOT_NAME` | | `vxai` | Name used for text triggers |
 | `RESPOND_TO_NAME` | | `true` | Respond to clear name vocatives |
+| `CONVERSATION_WINDOW_MS` | | `5000` | Keep replying to the same user for this long after a trigger (`0` disables) |
 | `MULTI_MESSAGE_REPLIES` | | `true` | Split replies at blank lines into separate messages |
 | `MAX_REPLY_MESSAGES` | | `3` | Max natural messages per reply (`1`–`5`) |
 | `REPLY_DELAY_MS` | | `700` | Typing pause between those messages |

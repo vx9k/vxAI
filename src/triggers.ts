@@ -9,6 +9,7 @@ export interface TriggerInput {
   channelId: string;
   mentioned: boolean;
   named: boolean;
+  inConversationWindow: boolean;
   repliedToBot: boolean;
   respondToAll: boolean;
   allowedGuildIds: ReadonlySet<string>;
@@ -35,7 +36,13 @@ export function isAllowedScope(input: TriggerInput): boolean {
 export function shouldRespond(input: TriggerInput): boolean {
   if (!isAllowedScope(input)) return false;
   if (input.isDM) return true;
-  return input.respondToAll || input.mentioned || input.named || input.repliedToBot;
+  return (
+    input.respondToAll ||
+    input.mentioned ||
+    input.named ||
+    input.repliedToBot ||
+    input.inConversationWindow
+  );
 }
 
 /**
