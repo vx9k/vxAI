@@ -1,6 +1,6 @@
 {
   "name": "vxai",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "vxAI — an open-source AI companion bot for Fluxer, powered by OpenRouter.",
   "type": "module",
   "private": true,

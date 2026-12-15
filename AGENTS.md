@@ -73,7 +73,8 @@ test/             one test file per module (strict TypeScript)
 - `verifyOpenRouterKey` checks `GET /key` before Fluxer connects (disable with `OPENROUTER_VALIDATE_KEY=false`). Keep `GET /key` error handling actionable and keep the key out of messages.
 - Do not add commands or features that execute arbitrary code or shell commands from chat input.
 - Insult responses are configurable (`INSULT_RESPONSE=off|sassy|profane`) via `composeSystemPrompt`. Hard limits: no slurs, hate speech, threats, sexual harassment or attacks on protected traits; never repeat a slur; only respond when insulted first and stop after one line.
-- Fluxer API commands live in `handleCommand` (`!info`, `!thread`, `!pin`, `!unpin`, `!react`, `!search`). Keep moderation out of scope. Threads started with `!thread` are tracked in `activeThreads` and answer every message. Commands must report permission/API failures rather than crash.
+- Fluxer API commands live in `handleCommand` (`!info`, `!thread`, `!pin`, `!unpin`, `!react`, `!search`) and are described by `COMMAND_HELP`, which also generates help text. Keep moderation out of scope. Threads started with `!thread` are tracked in `activeThreads` and answer every message. Commands must report permission/API failures rather than crash.
+- The model can call client-side tools (`src/tools.ts`: react, pin, unpin, search, start thread) through the OpenRouter tool loop in `handleMessage`. Local tool steps are capped; tool failures are returned to the model instead of thrown. Server tools and local tools share the `tools` array.
 - Avoid unbounded memory growth: respect history/TTL/channel limits and rate limits.
 
 ## Making changes

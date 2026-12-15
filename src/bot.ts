@@ -2,6 +2,7 @@ import { Client, EmbedBuilder, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
 import { formatUptime } from "./format.js";
 import { composeSystemPrompt } from "./prompt.js";
+import { executeToolCall, TOOL_DEFINITIONS, type ToolContext } from "./tools.js";
 import {
   extractImageCandidates,
   type ImageAttachment,
@@ -41,22 +42,27 @@ export interface BotDeps {
   resolveImages: (candidates: ImageCandidate[], maxImages: number) => Promise<ImageAttachment[]>;
 }
 
-const HUMAN_COMMANDS = new Set([
-  "help",
-  "start",
-  "reset",
-  "forget",
-  "clear",
-  "ping",
-  "model",
-  "info",
-  "thread",
-  "pin",
-  "unpin",
-  "react",
-  "search",
-  "recall",
-]);
+interface CommandHelp {
+  names: readonly string[];
+  usage?: string;
+  description: string;
+}
+
+const COMMAND_HELP: readonly CommandHelp[] = [
+  { names: ["help", "start"], description: "show this help" },
+  { names: ["reset", "forget", "clear"], description: "clear this channel's conversation memory" },
+  { names: ["ping"], description: "check that i'm alive" },
+  { names: ["model"], description: "show the current openrouter model" },
+  { names: ["info"], description: "show model, memory and uptime info" },
+  { names: ["thread"], usage: " [name]", description: "start a thread from this message" },
+  { names: ["pin"], description: "pin the message you replied to" },
+  { names: ["unpin"], description: "unpin the message you replied to" },
+  { names: ["react"], usage: " <emoji>", description: "react to the message you replied to" },
+  { names: ["search", "recall"], usage: " <query>", description: "search recent messages" },
+];
+
+const HUMAN_COMMANDS = new Set(COMMAND_HELP.flatMap((entry) => entry.names));
+const MAX_LOCAL_TOOL_STEPS = 4;
 
 /** Create the Fluxer client, using instance discovery for self-hosted instances. */
 export async function createFluxerClient(config: AppConfig): Promise<Client> {
@@ -78,24 +84,24 @@ export async function createFluxerClient(config: AppConfig): Promise<Client> {
 
 export function helpText(config: AppConfig): string {
   const p = config.prefix;
+  const commandLines = COMMAND_HELP.map((entry) => {
+    const aliases = entry.names.slice(1);
+    const label = `\`${p}${entry.names[0]}${entry.usage ?? ""}\``;
+    const also = aliases.length > 0 ? ` (also ${aliases.map((name) => `\`${p}${name}\``).join(", ")})` : "";
+    return `${label}${also} — ${entry.description}`;
+  });
+
   return [
     "**vxai** — your reliable ai companion on fluxer",
     "",
     "talk to me in dms, or mention me / reply to one of my messages in a server.",
     "",
     "**commands**",
-    `\`${p}help\` — show this help`,
-    `\`${p}reset\` — clear this channel's conversation memory`,
-    `\`${p}ping\` — check that i'm alive`,
-    `\`${p}model\` — show the current openrouter model`,
-    `\`${p}info\` — show model, memory and uptime info`,
-    `\`${p}thread [name]\` — start a thread from this message`,
-    `\`${p}pin\` / \`${p}unpin\` — pin or unpin the message you replied to`,
-    `\`${p}react <emoji>\` — react to the message you replied to`,
-    `\`${p}search <query>\` — search recent messages`,
+    ...commandLines,
     "",
+    "or just ask me to pin, react, search, or start a thread.",
     "ask me for a picture and i'll send one if i can find a good link with an image.",
-    `powered by openrouter with deepseek on low thinking (\`${config.openrouterModel}\`).`,
+    `powered by openrouter with deepseek (thinking: \`${config.reasoningEffort ?? "off"}\`, model: \`${config.openrouterModel}\`).`,
   ].join("\n");
 }
 
@@ -418,24 +424,57 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       { role: "user", content: userMessageContent },
     ];
 
-    let result: ChatResult;
+    const model = inputImages.length > 0 ? (config.visionModel ?? config.openrouterModel) : config.openrouterModel;
+    const toolContext: ToolContext = { message, client, activeThreads };
+    let result: ChatResult = { content: "", model };
+
     try {
-      result = await ai.chat({
-        messages,
-        model: inputImages.length > 0 ? (config.visionModel ?? config.openrouterModel) : config.openrouterModel,
-        temperature: config.temperature,
-        maxTokens: config.maxTokens,
-        sessionId: message.channelId,
-        reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
-        serverTools: {
-          names: [...config.openrouterServerTools],
-          webSearch: {
-            maxResults: config.openrouterWebSearchMaxResults,
-            maxUses: config.openrouterWebSearchMaxUses,
+      for (let step = 0; step <= MAX_LOCAL_TOOL_STEPS; step += 1) {
+        result = await ai.chat({
+          messages,
+          model,
+          temperature: config.temperature,
+          maxTokens: config.maxTokens,
+          sessionId: message.channelId,
+          reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
+          serverTools: {
+            names: [...config.openrouterServerTools],
+            webSearch: {
+              maxResults: config.openrouterWebSearchMaxResults,
+              maxUses: config.openrouterWebSearchMaxUses,
+            },
+            maxToolCalls: config.openrouterMaxToolCalls,
           },
-          maxToolCalls: config.openrouterMaxToolCalls,
-        },
-      });
+          tools: TOOL_DEFINITIONS,
+        });
+
+        if (!result.toolCalls?.length) break;
+        if (step === MAX_LOCAL_TOOL_STEPS) break;
+
+        messages.push({
+          role: "assistant",
+          content: result.content || null,
+          tool_calls: result.toolCalls,
+        });
+        for (const call of result.toolCalls) {
+          const output = await executeToolCall(call, toolContext);
+          logger.debug("Executed model tool", { name: call.function.name, output });
+          messages.push({ role: "tool", tool_call_id: call.id, content: output });
+        }
+      }
+
+      if (result.toolCalls?.length) {
+        result = await ai.chat({
+          messages,
+          model,
+          temperature: config.temperature,
+          maxTokens: config.maxTokens,
+          sessionId: message.channelId,
+          reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
+          tools: TOOL_DEFINITIONS,
+          toolChoice: "none",
+        });
+      }
     } catch (error) {
       logger.error("OpenRouter chat failed", {
         channelId: message.channelId,
@@ -452,7 +491,8 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       return;
     }
 
-    const extracted = extractImageCandidates(result.content);
+    const finalContent = result.content.trim() || "i couldn't finish that one.";
+    const extracted = extractImageCandidates(finalContent);
     let images: ImageAttachment[] = [];
     if (extracted.candidates.length > 0) {
       try {
@@ -467,12 +507,12 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
 
     const links = extracted.candidates.map((candidate) => candidate.url);
     const replyText =
-      extracted.text || (images.length > 0 ? "here you go" : links.join("\n") || result.content);
+      extracted.text || (images.length > 0 ? "here you go" : links.join("\n") || finalContent);
 
     memory.appendTurn(
       message.channelId,
       userContent,
-      extracted.text || (images.length > 0 ? "[sent an image]" : links.join("\n") || result.content),
+      extracted.text || (images.length > 0 ? "[sent an image]" : links.join("\n") || finalContent),
     );
     logger.debug("Replied", {
       channelId: message.channelId,

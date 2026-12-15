@@ -205,6 +205,77 @@ test("requires at least one message", async () => {
   await assert.rejects(() => client.chat({ messages: [] }), /At least one message/);
 });
 
+test("parses local tool calls and accepts empty text when tools are called", async () => {
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    fetchImpl: async () =>
+      jsonResponse({
+        model: "m",
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_1",
+                  type: "function",
+                  function: { name: "react", arguments: '{"emoji":"🐱"}' },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+  });
+
+  const result = await client.chat({ messages: [{ role: "user", content: "react" }] });
+  assert.equal(result.content, "");
+  assert.equal(result.finishReason, "tool_calls");
+  assert.deepEqual(result.toolCalls, [
+    {
+      id: "call_1",
+      type: "function",
+      function: { name: "react", arguments: '{"emoji":"🐱"}' },
+    },
+  ]);
+});
+
+test("sends local function tools and combines them with server tools", async () => {
+  let body: Record<string, unknown> = {};
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    fetchImpl: async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return jsonResponse(okBody);
+    },
+  });
+
+  await client.chat({
+    messages: [{ role: "user", content: "pin this" }],
+    serverTools: { names: ["web_search"], webSearch: { maxResults: 2 }, maxToolCalls: 3 },
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "pin_message",
+          description: "pin the replied message",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+        },
+      },
+    ],
+  });
+
+  const tools = body.tools as Array<{ type: string; function?: { name?: string } }>;
+  assert.equal(tools.length, 2);
+  assert.equal(tools[0]?.type, "openrouter:web_search");
+  assert.equal(tools[1]?.type, "function");
+  assert.equal(tools[1]?.function?.name, "pin_message");
+  assert.equal(body.max_tool_calls, 3);
+});
+
 test("adds OpenRouter server tools and tool limits to the request", async () => {
   let body: Record<string, unknown> = {};
   const client = new OpenRouterClient({

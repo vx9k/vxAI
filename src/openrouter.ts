@@ -10,9 +10,26 @@ export interface ImageContentPart {
 
 export type ChatContent = string | Array<TextContentPart | ImageContentPart>;
 
+export interface ChatToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export interface FunctionToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
 export interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: ChatContent;
+  role: "system" | "user" | "assistant" | "tool";
+  content?: ChatContent | null;
+  tool_calls?: ChatToolCall[];
+  tool_call_id?: string;
 }
 
 export const REASONING_EFFORTS = ["max", "xhigh", "high", "medium", "low", "minimal", "none"] as const;
@@ -50,6 +67,8 @@ export interface ChatResult {
   content: string;
   model: string;
   usage?: OpenRouterUsage;
+  toolCalls?: ChatToolCall[];
+  finishReason?: string;
 }
 
 export interface OpenRouterKeyInfo {
@@ -84,6 +103,9 @@ export interface ChatRequest {
   reasoning?: ReasoningConfig | null;
   /** OpenRouter server tools (web search, datetime, web fetch). */
   serverTools?: ServerToolOptions;
+  /** Client-executed function tools. */
+  tools?: FunctionToolDefinition[];
+  toolChoice?: "auto" | "none" | "required";
   signal?: AbortSignal;
 }
 
@@ -108,6 +130,31 @@ const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseToolCalls(value: unknown): ChatToolCall[] {
+  if (!Array.isArray(value)) return [];
+  const calls: ChatToolCall[] = [];
+
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") continue;
+    const record = raw as Record<string, unknown>;
+    const fn = record.function;
+    if (!fn || typeof fn !== "object") continue;
+    const name = (fn as Record<string, unknown>).name;
+    if (typeof name !== "string") continue;
+    const args = (fn as Record<string, unknown>).arguments;
+    calls.push({
+      id: typeof record.id === "string" ? record.id : name,
+      type: "function",
+      function: {
+        name,
+        arguments: typeof args === "string" ? args : "{}",
+      },
+    });
+  }
+
+  return calls;
 }
 
 function buildServerTools(options: ServerToolOptions): Array<Record<string, unknown>> {
@@ -215,15 +262,23 @@ export class OpenRouterClient {
       };
     }
 
+    const tools: unknown[] = [];
+    let hasServerTools = false;
     if (request.serverTools) {
-      const tools = buildServerTools(request.serverTools);
-      if (tools.length > 0) {
-        body.tools = tools;
-        if (request.serverTools.maxToolCalls !== undefined) {
-          body.max_tool_calls = request.serverTools.maxToolCalls;
-        }
+      const serverTools = buildServerTools(request.serverTools);
+      if (serverTools.length > 0) {
+        tools.push(...serverTools);
+        hasServerTools = true;
       }
     }
+    if (request.tools?.length) tools.push(...request.tools);
+    if (tools.length > 0) {
+      body.tools = tools;
+      if (hasServerTools && request.serverTools?.maxToolCalls !== undefined) {
+        body.max_tool_calls = request.serverTools.maxToolCalls;
+      }
+    }
+    if (request.toolChoice) body.tool_choice = request.toolChoice;
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.options.apiKey}`,
@@ -367,12 +422,17 @@ export class OpenRouterClient {
 
       const data = payload as {
         model?: unknown;
-        choices?: Array<{ message?: { content?: unknown } }>;
+        choices?: Array<{
+          finish_reason?: unknown;
+          message?: { content?: unknown; tool_calls?: unknown };
+        }>;
         usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown };
       };
 
-      const content = extractContent(data.choices?.[0]?.message?.content).trim();
-      if (!content) {
+      const choice = data.choices?.[0];
+      const content = extractContent(choice?.message?.content).trim();
+      const toolCalls = parseToolCalls(choice?.message?.tool_calls);
+      if (!content && toolCalls.length === 0) {
         throw new OpenRouterError("OpenRouter returned an empty response", { retryable: false });
       }
 
@@ -385,6 +445,8 @@ export class OpenRouterClient {
         content,
         model: typeof data.model === "string" ? data.model : String(body.model),
         ...(Object.keys(usage).length > 0 ? { usage } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(typeof choice?.finish_reason === "string" ? { finishReason: choice.finish_reason } : {}),
       };
     } finally {
       clearTimeout(timer);

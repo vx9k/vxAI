@@ -1,13 +1,13 @@
 # vxAI
 
-**vxAI** is an open-source, reliable AI companion bot for [Fluxer](https://fluxer.app), powered by [OpenRouter](https://openrouter.ai) with **DeepSeek** on low thinking mode. It remembers the flow of a conversation per channel, replies naturally in DMs, mentions, and reply threads, can search the web for current information, and can be given any personality you like.
+**vxAI** is an open-source, reliable AI companion bot for [Fluxer](https://fluxer.app), powered by [OpenRouter](https://openrouter.ai) with **DeepSeek** and configurable thinking effort. It remembers the flow of a conversation per channel, replies naturally in DMs, mentions, and reply threads, can use Fluxer actions like pins and reactions, search the web for current information, and can be given any personality you like.
 
 Licensed under [AGPL-3.0-or-later](LICENSE).
 
 ## Features
 
 - 🤖 **Reliable AI companion** — clear, honest and genuinely helpful, with all-lowercase replies, zero emojis and no corporate ai-slop; occasional kaomoji when something is cool
-- 🐋 **DeepSeek on low thinking mode** — defaults to `deepseek/deepseek-v4.1-flash` with OpenRouter `reasoning: { effort: "low" }`
+- 🐋 **DeepSeek with configurable thinking** — defaults to `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low" }`; override with `OPENROUTER_REASONING_EFFORT`
 - 🌐 **Web-aware** — OpenRouter server tools for web search and datetime by default, with optional web fetch
 - 🖼️ **Sends images directly** — when the model finds a good image URL or a page with a main image, the bot attaches the image to the Fluxer reply instead of just linking it
 - 👁️ **Image recognition + OCR** — attached images and images in replied-to messages are passed to the vision model; ask what’s in them or ask it to read the text
@@ -57,7 +57,7 @@ See the Fluxer docs for details:
 
 ### 2. Get an OpenRouter API key
 
-Create a key at [openrouter.ai/keys](https://openrouter.ai/keys). Browse available models at [openrouter.ai/models](https://openrouter.ai/models). The default model is `deepseek/deepseek-v4.1-flash` on low reasoning effort; set `OPENROUTER_MODEL` to use any other model.
+Create a key at [openrouter.ai/keys](https://openrouter.ai/keys). Browse available models at [openrouter.ai/models](https://openrouter.ai/models). The default model is `deepseek/deepseek-v4.1-flash`; set `OPENROUTER_MODEL` to use any other model and `OPENROUTER_REASONING_EFFORT` to change how much it thinks.
 
 ### 3. Run vxAI locally
 
@@ -131,6 +131,17 @@ vxAI is kind by default, but can clap back when someone insults it first:
 - `INSULT_RESPONSE=profane` — one short, non-hateful insult, including blunt profanity such as “fuck you too”
 
 Slurs, hate speech, threats, sexual harassment and attacks on protected traits are never allowed. Slurs are never repeated back. The bot only responds when insulted first and disengages after one line.
+
+### Model-driven Fluxer actions
+
+The model can call Fluxer actions through tools, so users can ask naturally instead of remembering commands:
+
+- “pin that” / “unpin that” — acts on the message you replied to
+- “react with 🐱” — reacts to your message or the one you replied to
+- “search for what we said about cats” — returns matching snippets
+- “start a thread called cat chat” — creates a tracked thread, then keeps chatting there
+
+The `!` commands remain as a manual fallback. The help text is generated from one command registry, so it stays in sync with the command list. The thinking effort shown in `!help` and `!info` comes from the active config, not a hardcoded “low”.
 
 ### Fluxer API features
 

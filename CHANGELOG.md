@@ -2,6 +2,17 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] — 2026-12-15
+
+### Added
+
+- Model-driven Fluxer tools: react, pin, unpin, message search and thread creation, executed through an OpenRouter tool loop.
+- Help text is generated from a single command registry, so it stays in sync with available commands and aliases.
+
+### Fixed
+
+- `!help` now shows the configured thinking effort and model instead of hardcoding “low”.
+
 ## [0.9.0] — 2026-12-15
 
 ### Added

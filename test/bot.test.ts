@@ -394,6 +394,10 @@ test("handles help and reset commands without calling the AI", async () => {
   assert.equal(calls.length, 0);
   const helpReply = help.sent[0]?.content ?? "";
   assert.match(helpReply, /vxai/);
+  assert.match(helpReply, /!info/);
+  assert.match(helpReply, /!thread/);
+  assert.match(helpReply, /!search/);
+  assert.match(helpReply, /ask me/i);
   assert.equal(helpReply, helpReply.toLowerCase());
   assert.doesNotMatch(helpReply, /\p{Extended_Pictographic}/u);
 
@@ -429,6 +433,15 @@ test("!thread starts a thread and links to it", async () => {
   assert.deepEqual(options, { name: "cat chat" });
   assert.match(sent[0]?.content ?? "", /<#t1>/);
   assert.equal(threadMessages[0], "talk to me here.");
+});
+
+test("!help shows the configured thinking effort instead of hardcoded low", async () => {
+  const { deps } = createDeps({ config: { reasoningEffort: "high" } });
+  const { message, sent } = createFakeMessage({ content: "!help" });
+  await handleMessage(message, deps);
+  const text = sent[0]?.content ?? "";
+  assert.match(text, /thinking: `high`/);
+  assert.doesNotMatch(text, /thinking: `low`/);
 });
 
 test("responds to every message in a thread it started", async () => {
@@ -540,6 +553,52 @@ test("!search explains when the index is not ready", async () => {
   const { message, sent } = createFakeMessage({ guildId: "g1", content: "!search cats" });
   await handleMessage(message, deps);
   assert.match(sent[0]?.content ?? "", /indexing/i);
+});
+
+test("lets the model execute Fluxer tools and then answer", async () => {
+  let reacted = "";
+  const target = {
+    author: { id: "u2" },
+    react: async (emoji: string) => {
+      reacted = emoji;
+    },
+  };
+  let call = 0;
+  const { deps, calls } = createDeps({
+    chat: async () => {
+      call += 1;
+      if (call === 1) {
+        return {
+          content: "",
+          model: "m",
+          finishReason: "tool_calls",
+          toolCalls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "react", arguments: '{"emoji":"🐱"}' },
+            },
+          ],
+        };
+      }
+      return { content: "done", model: "m" };
+    },
+  });
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> react to this with a cat",
+    mentions: [{ id: "bot1" }],
+    referencedMessage: target,
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(reacted, "🐱");
+  assert.equal(calls.length, 2);
+  assert.equal(sent[0]?.content, "done");
+  const second = calls[1]?.messages;
+  assert.ok(second?.some((entry) => entry.role === "assistant" && entry.tool_calls?.length === 1));
+  assert.ok(second?.some((entry) => entry.role === "tool" && entry.tool_call_id === "call_1"));
 });
 
 test("canned replies are lowercase and emoji-free", async () => {
