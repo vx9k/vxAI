@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildMemoryContext, estimateTokens, retrieveArchived, searchTerms, trimHistory } from "../src/context.js";
+import {
+  buildMemoryContext,
+  describeAge,
+  describeSituation,
+  estimateTokens,
+  rankFacts,
+  retrieveArchived,
+  scopeToAuthor,
+  searchTerms,
+  trimHistory,
+  withAges,
+} from "../src/context.js";
 import type { StoredMessage } from "../src/memory.js";
 
 function message(content: string, ts = 1): StoredMessage {
@@ -67,4 +78,89 @@ test("returns no memory block when there is nothing to add", () => {
     buildMemoryContext({ summary: null, channelFacts: [], userFacts: [], retrieved: [] }),
     "",
   );
+});
+
+test("describes message age and stays quiet when fresh", () => {
+  const now = 10_000_000;
+  assert.equal(describeAge(now - 30_000, now), null);
+  assert.equal(describeAge(now - 5 * 60_000, now), "5m ago");
+  assert.equal(describeAge(now - 3 * 3_600_000, now), "3h ago");
+  assert.equal(describeAge(now - 2 * 86_400_000, now), "2d ago");
+  assert.equal(describeAge(Number.NaN, now), null);
+});
+
+test("prefixes only stale history entries with their age", () => {
+  const now = 10_000_000;
+  const withAgesNow = withAges(
+    [
+      { role: "user", content: "[ada]: fresh", ts: now - 1_000 },
+      { role: "user", content: "[ada]: old", ts: now - 2 * 3_600_000 },
+    ],
+    now,
+  );
+  assert.deepEqual(
+    withAgesNow.map((entry) => entry.content),
+    ["[ada]: fresh", "(2h ago) [ada]: old"],
+  );
+});
+
+test("scopes history to the current speaker and the bot", () => {
+  const history: StoredMessage[] = [
+    { role: "user", content: "[bob]: unrelated", ts: 1, authorId: "u2" },
+    { role: "assistant", content: "hey bob", ts: 2, authorId: null },
+    { role: "user", content: "[ada]: mine", ts: 3, authorId: "u1" },
+    { role: "user", content: "[ghost]: legacy", ts: 4, authorId: null },
+  ];
+  assert.deepEqual(
+    scopeToAuthor(history, "u1").map((entry) => entry.content),
+    ["hey bob", "[ada]: mine"],
+  );
+  assert.deepEqual(
+    scopeToAuthor(history, null).map((entry) => entry.content),
+    ["hey bob"],
+  );
+});
+
+test("retrieveArchived can ignore other people's archived turns", () => {
+  const archive: StoredMessage[] = [
+    { role: "user", content: "bob talked about cat food", ts: 1, authorId: "u2" },
+    { role: "assistant", content: "cat food came up", ts: 2, authorId: null },
+    { role: "user", content: "ada asked about cat food", ts: 3, authorId: "u1" },
+  ];
+  assert.deepEqual(
+    retrieveArchived(archive, "cat food", 3, "u1").map((entry) => entry.content),
+    ["ada asked about cat food", "cat food came up"],
+  );
+});
+
+test("ranks facts by relevance and prefers recent ones when nothing matches", () => {
+  const facts = ["likes tea", "lives in lisbon", "plays guitar", "has a cat"];
+  assert.deepEqual(rankFacts(facts, "what about my cat?", 2), ["has a cat", "plays guitar"]);
+  assert.deepEqual(rankFacts(facts, "nothing relevant here at all", 2), ["has a cat", "plays guitar"]);
+  assert.deepEqual(rankFacts(facts, "anything", 0), []);
+  assert.deepEqual(rankFacts(["one"], "anything", 5), ["one"]);
+});
+
+test("describes the situation for a guild channel and a dm", () => {
+  const guild = describeSituation({
+    now: 0,
+    isDM: false,
+    channelName: "general",
+    guildName: "vx hq",
+    participants: [{ name: "Alice", id: "u1" }],
+  });
+  assert.match(guild, /current time: 1970-01-01T00:00:00.000Z/);
+  assert.match(guild, /this is #general in the server vx hq\./);
+  assert.match(guild, /Alice \(id u1\)/);
+
+  const dm = describeSituation({
+    now: 0,
+    isDM: true,
+    channelName: "general",
+    guildName: "vx hq",
+    participants: [],
+  });
+  assert.match(dm, /this is a direct message\./);
+  assert.doesNotMatch(dm, /#general/);
+  assert.doesNotMatch(dm, /people named/);
 });

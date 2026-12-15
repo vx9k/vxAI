@@ -139,6 +139,22 @@ export function stripBotMention(content: string, botId: string): string {
   return content.replace(pattern, " ").replace(/[ \t]{2,}/g, " ").trim();
 }
 
+export interface SpeakerLike {
+  username?: string | null;
+  globalName?: string | null;
+}
+
+/**
+ * Stable speaker label: server nickname, then global name, then username.
+ * Picking one consistently stops the same person looking like two people.
+ */
+export function speakerName(author: SpeakerLike, nick?: string | null): string {
+  const raw =
+    `${nick ?? ""}`.trim() || `${author.globalName ?? ""}`.trim() || `${author.username ?? ""}`.trim();
+  const clean = raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  return clean || "user";
+}
+
 /** Format a user's message for the model, labelling who is speaking. */
 export function formatUserContent(authorName: string, content: string): string {
   const safeName = authorName.replace(/[\r\n]+/g, " ").trim() || "user";

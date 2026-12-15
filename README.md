@@ -37,7 +37,7 @@ Fluxer Gateway (WebSocket) ──▶ @fluxerjs/core ──▶ src/bot.ts
                                          reply sent via Fluxer REST
 ```
 
-Conversation memory is stored per channel in `data/memory.json` by default (configurable, or disable persistence with `STORE_PATH=none`). Each request sends the system prompt, the recent history for that channel, and the new user message. User messages are labelled with the speaker's display name so multi-user channels stay understandable.
+Conversation memory is stored per channel in `data/memory.json` by default (configurable, or disable persistence with `STORE_PATH=none`). Each request sends the system prompt, a scoped view of the recent history for that channel, and the new user message. User messages are labelled with the speaker's display name so multi-user channels stay understandable, and in one-to-one conversations other people's turns are left out so the model is not handed unrelated chatter.
 
 By default requests go to `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`: DeepSeek thinks a little before replying, and the reasoning text is hidden so only the answer is posted. Requests also include OpenRouter server tools for web search and current date/time, so the bot can ground time-sensitive answers without extra code. The default persona is a reliable, thoughtful companion: lowercase only, no emojis, no corporate ai-slop, honest about uncertainty, and careful with health, safety, money, legal and emergency topics.
 
@@ -108,7 +108,7 @@ History is persisted in `./data` on the host.
 | `!thread [name]` | Start a thread from the command message; the bot answers every message there |
 | `!pin` / `!unpin` | Pin or unpin the message you replied to |
 | `!react <emoji>` | React to the message you replied to (or the command message) |
-| `!search <query>` (also `!recall`) | Search recent messages through Fluxer's search API |
+| `!search <query>` (also `!recall`) | Search this channel through Fluxer's search API |
 | `!stop` (also `!bye`, `!enough`) | End the conversation and mute the channel until you ping again |
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
@@ -125,7 +125,16 @@ Bridged Discord messages use the webhook plus the bridge username as the window 
 
 Conversation history is stored per channel and filtered before each request. Assistant messages that claim the bot cannot see/send images are dropped, and every system prompt includes a current-capabilities block: image vision, OCR, outgoing image attachments, reactions, pins, search, threads and facts.
 
-Memory schema is now **version 3**: active recent messages, an archived history, rolling model-generated summaries, durable channel/user facts, keyword retrieval over archives, and token-aware active history trimming. Version 2 memory migrates automatically; incompatible versions are archived and rebuilt. Active history is trimmed to `HISTORY_MAX_TOKENS` in addition to `HISTORY_MAX_MESSAGES`, and the current user message is always included.
+Memory schema is now **version 4**: active recent messages (each user turn tagged with its author id), an archived history, rolling model-generated summaries, durable channel/user facts, keyword retrieval over archives, and token-aware active history trimming. Version 2 and 3 memory migrates automatically; incompatible versions are archived and rebuilt. Active history is trimmed to `HISTORY_MAX_TOKENS` in addition to `HISTORY_MAX_MESSAGES`, and the current user message is always included.
+
+Before each request the prompt is assembled from a scoped view of that memory, so the model is not handed unrelated channel chatter:
+
+- **Speaker-scoped transcript.** One-to-one conversations get the bot's own turns plus that person's turns. Turns from other people are dropped as channel noise. In `RESPOND_TO_ALL` mode, bridged respond-to-all mode, and bot-created threads the bot follows everyone, so the full channel transcript is kept. Turns written before schema 4 carry no author id, so they are kept in storage and in search but left out of one-to-one prompts.
+- **Ages on stale history.** Entries older than two minutes are prefixed with their age (`(3h ago)`), so a seven-day-old turn does not read as a fresh one.
+- **Situation block.** Every prompt carries the current time, the channel and server name (or that it is a DM), and the display names of anyone mentioned in the message.
+- **Reply context.** The text of the message being replied to is included, which is what makes `yeah, that one` resolvable.
+- **Resolved mentions.** `<@id>` and `<@&id>` markup is replaced with readable names before the model sees it.
+- **Ranked context.** Only the most relevant channel facts are injected (up to 5), the channel summary is skipped when this is a fresh conversation, and archive retrieval ignores other people's turns.
 
 Memory commands:
 
@@ -181,7 +190,7 @@ Beyond chat, vxAI uses the Fluxer API for:
 - **pins** — `!pin` / `!unpin` act on the message you replied to
 - **reactions** — `!react <emoji>` reacts to the replied message or the command
 - **embeds** — `!info` renders a compact Fluxer embed
-- **search** — `!search <query>` uses Fluxer's message search (bot scope)
+- **search** — `!search <query>` uses Fluxer's message search scoped to the current channel; the model's `search_messages` tool does the same unless it explicitly asks to search the whole server
 - **presence** — configurable `BOT_STATUS` and `BOT_ACTIVITY`
 - **messages** — replies, mentions, typing indicators, attachments and message splitting
 
@@ -313,6 +322,7 @@ src/
   bot.ts          Fluxer event handling, commands, AI pipeline
   openrouter.ts   OpenRouter chat completions client (fetch)
   memory.ts       per-channel conversation memory + JSON persistence
+  mentions.ts     resolves <@id> mentions to readable names
   triggers.ts     command/trigger parsing, message splitting
   rate-limit.ts   sliding-window per-user limiter
   keyed-queue.ts  per-channel request serialisation

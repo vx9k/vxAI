@@ -59,11 +59,16 @@ export const TOOL_DEFINITIONS: FunctionToolDefinition[] = [
     type: "function",
     function: {
       name: "search_messages",
-      description: "Search recent messages in the current context and return short snippets.",
+      description:
+        "Search messages and return short snippets. Searches this channel by default; pass all_channels to search the whole server.",
       parameters: {
         type: "object",
         properties: {
           query: { type: "string", description: "Text to search for." },
+          all_channels: {
+            type: "boolean",
+            description: "Search the whole server instead of just this channel.",
+          },
         },
         required: ["query"],
         additionalProperties: false,
@@ -140,11 +145,17 @@ export async function executeToolCall(call: ChatToolCall, context: ToolContext):
       case "search_messages": {
         const query = typeof args.query === "string" ? args.query.trim() : "";
         if (!query) return "failed: no search query provided.";
+        const guildId = context.message.guildId ?? null;
+        const wantsEverything = args.all_channels === true && guildId !== null;
         const response = await context.client.searchMessages({
           content: query,
           hitsPerPage: 3,
           sortBy: "timestamp",
           sortOrder: "desc",
+          // Unscoped search was the main source of unrelated context leaking into replies.
+          ...(wantsEverything
+            ? { contextGuildId: guildId }
+            : { channelIds: [context.message.channelId] }),
         });
         if ("indexing" in response) return "search is still indexing; try again in a bit.";
         const matches = response.messages

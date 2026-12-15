@@ -85,7 +85,7 @@ test("persists and reloads history atomically", async () => {
     await first.close();
 
     const raw = JSON.parse(await readFile(path, "utf8")) as { version: number; channels: Record<string, unknown> };
-    assert.equal(raw.version, 3);
+    assert.equal(raw.version, 4);
     assert.ok(raw.channels.c1);
 
     const second = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
@@ -125,7 +125,7 @@ test("archives old memory versions instead of loading stale capability claims", 
   }
 });
 
-test("migrates version 2 memory to version 3", async () => {
+test("migrates version 2 memory to the current schema", async () => {
   const dir = await mkdtemp(join(tmpdir(), "vxai-memory-"));
   const path = join(dir, "memory.json");
 
@@ -151,7 +151,7 @@ test("migrates version 2 memory to version 3", async () => {
     );
     await memory.flush();
     const raw = JSON.parse(await readFile(path, "utf8")) as { version: number };
-    assert.equal(raw.version, 3);
+    assert.equal(raw.version, 4);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -204,6 +204,74 @@ test("recovers from a corrupt memory file", async () => {
     await writeFile(path, "{not valid json", "utf8");
     const memory = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
     assert.doesNotThrow(() => memory.load());
+    assert.deepEqual(memory.history("c1"), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("stores and restores author ids across a reload", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vxai-memory-"));
+  const path = join(dir, "memory.json");
+
+  try {
+    const first = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
+    first.appendTurn("c1", "[Ada]: hi", "hello", "u1");
+    await first.close();
+
+    const second = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
+    second.load();
+    assert.deepEqual(
+      second.history("c1").map((entry) => [entry.content, entry.authorId]),
+      [
+        ["[Ada]: hi", "u1"],
+        ["hello", null],
+      ],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("migrates version 3 memory to the current schema without attributing old turns", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vxai-memory-"));
+  const path = join(dir, "memory.json");
+
+  try {
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 3,
+        channels: {
+          c1: { updatedAt: 1, messages: [{ role: "user", content: "keep me", ts: 1 }], facts: ["a fact"] },
+        },
+        users: { u1: { updatedAt: 1, facts: ["likes tea"] } },
+      }),
+      "utf8",
+    );
+    const memory = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
+    memory.load();
+    assert.deepEqual(
+      memory.history("c1").map((entry) => [entry.content, entry.authorId]),
+      [["keep me", null]],
+    );
+    assert.deepEqual(memory.userFacts("u1"), ["likes tea"]);
+    await memory.flush();
+    const raw = JSON.parse(await readFile(path, "utf8")) as { version: number };
+    assert.equal(raw.version, 4);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("archives a memory file from an unknown schema", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vxai-memory-"));
+  const path = join(dir, "memory.json");
+
+  try {
+    await writeFile(path, JSON.stringify({ version: 99, channels: { c1: { messages: [] } } }), "utf8");
+    const memory = new ConversationMemory({ path, maxMessages: 10, ttlMs: 0, maxChannels: 10 });
+    memory.load();
     assert.deepEqual(memory.history("c1"), []);
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -18,7 +18,10 @@ interface FakeMessageOptions {
   authorBot?: boolean;
   guildId?: string | null;
   channelId?: string;
-  mentions?: Array<{ id: string }>;
+  mentions?: Array<{ id: string; username?: string; globalName?: string | null }>;
+  channelName?: string | null;
+  guildName?: string | null;
+  memberNick?: string | null;
   referencedAuthorId?: string | null;
   referencedMessage?: unknown;
   webhookId?: string | null;
@@ -73,6 +76,7 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
   let typingCount = 0;
 
   const channel = {
+    name: options.channelName ?? null,
     sendTyping: async () => {
       typingCount += 1;
     },
@@ -97,6 +101,8 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
       globalName: null,
     },
     guildId: options.guildId === undefined ? null : options.guildId,
+    guild: options.guildId ? { name: options.guildName ?? null } : null,
+    member: options.memberNick === undefined ? null : { nick: options.memberNick },
     channelId: options.channelId ?? "c1",
     mentions: options.mentions ?? [],
     referencedMessage:
@@ -816,7 +822,13 @@ test("!search uses the Fluxer search API and renders matches", async () => {
   await handleMessage(message, deps);
 
   assert.equal(searchCalls.length, 1);
-  assert.deepEqual(searchCalls[0], { content: "cats", hitsPerPage: 3, sortBy: "timestamp", sortOrder: "desc" });
+  assert.deepEqual(searchCalls[0], {
+    content: "cats",
+    channelIds: ["c1"],
+    hitsPerPage: 3,
+    sortBy: "timestamp",
+    sortOrder: "desc",
+  });
   assert.match(sent[0]?.content ?? "", /cats yesterday/);
 });
 
@@ -1161,4 +1173,122 @@ test("answers image-only messages by describing the image", async () => {
 
   assert.equal(calls.length, 1);
   assert.match(String((calls[0]?.messages[1]?.content as Array<{ text?: string }>)[0]?.text), /\(sent an image\)/i);
+});
+
+test("includes the replied-to message so references resolve", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({
+    guildId: "g1",
+    content: "yeah that one",
+    referencedMessage: {
+      author: { id: "bot1", username: "vxAI", globalName: null },
+      content: "which do you prefer, tea or coffee?",
+      mentions: [],
+    },
+  });
+
+  await handleMessage(message, deps);
+
+  const content = String(calls[0]?.messages[1]?.content);
+  assert.match(content, /\[vxAI said, in the message being replied to\]: which do you prefer, tea or coffee\?/);
+  assert.match(content, /\[ada\]: yeah that one/);
+});
+
+test("clips a very long replied-to message", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> reply",
+    mentions: [{ id: "bot1" }],
+    referencedMessage: {
+      author: { id: "u2", username: "bob", globalName: null },
+      content: "x".repeat(900),
+      mentions: [],
+    },
+  });
+
+  await handleMessage(message, deps);
+
+  const content = String(calls[0]?.messages[1]?.content);
+  assert.ok(content.includes("…"));
+  assert.ok(content.length < 600);
+});
+
+test("resolves pings to names and lists who was named", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({
+    guildId: "g1",
+    content: "<@bot1> <@u2> look at this",
+    mentions: [{ id: "bot1" }, { id: "u2", username: "bob", globalName: "Bob" }],
+  });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls[0]?.messages[1]?.content, "[ada]: @Bob look at this");
+  const system = String(calls[0]?.messages[0]?.content);
+  assert.match(system, /people named in the current message: Bob \(id u2\)/);
+  assert.doesNotMatch(system, /vxAI \(id bot1\)/);
+});
+
+test("keeps other people's turns out of the prompt", async () => {
+  const { deps, memory, calls } = createDeps();
+  memory.appendTurn("c1", "[bob]: my unrelated hobby is trains", "nice, bob", "u2");
+  memory.appendTurn("c1", "[ada]: i asked about my sourdough", "sourdough is great", "u1");
+
+  const { message } = createFakeMessage({ content: "what did i ask about?" });
+  await handleMessage(message, deps);
+
+  const contents = (calls[0]?.messages ?? []).map((entry) => String(entry.content));
+  assert.ok(contents.some((content) => content.includes("my sourdough")));
+  assert.ok(!contents.some((content) => content.includes("unrelated hobby")));
+});
+
+test("marks stale history with its age", async () => {
+  const { deps, memory, calls } = createDeps();
+  const now = Date.now();
+  memory.add("c1", { role: "user", content: "[ada]: a while back", ts: now - 3 * 3_600_000, authorId: "u1" });
+  memory.add("c1", { role: "assistant", content: "noted", ts: now - 3 * 3_600_000, authorId: null });
+
+  const { message } = createFakeMessage({ content: "and now?" });
+  await handleMessage(message, deps);
+
+  assert.equal(calls[0]?.messages[1]?.content, "(3h ago) [ada]: a while back");
+});
+
+test("tells the model where it is", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({
+    guildId: "g1",
+    guildName: "vx hq",
+    channelName: "general",
+    content: "<@bot1> hi",
+    mentions: [{ id: "bot1" }],
+  });
+
+  await handleMessage(message, deps);
+
+  const system = String(calls[0]?.messages[0]?.content);
+  assert.match(system, /situation:/);
+  assert.match(system, /this is #general in the server vx hq\./);
+  assert.match(system, /current time: \d{4}-\d{2}-\d{2}T/);
+});
+
+test("uses the server nickname as the speaker label", async () => {
+  const { deps, calls } = createDeps();
+  const { message } = createFakeMessage({ content: "hello", memberNick: "ada_lovelace" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls[0]?.messages[1]?.content, "[ada_lovelace]: hello");
+});
+
+test("keeps every speaker's turns in a respond-to-all channel", async () => {
+  const { deps, memory, calls } = createDeps({ config: { respondToAll: true } });
+  memory.appendTurn("c1", "[bob]: the group decision was pizza", "pizza it is", "u2");
+
+  const { message } = createFakeMessage({ guildId: "g1", content: "what did we decide?" });
+  await handleMessage(message, deps);
+
+  const contents = (calls[0]?.messages ?? []).map((entry) => String(entry.content));
+  assert.ok(contents.some((content) => content.includes("pizza")));
 });

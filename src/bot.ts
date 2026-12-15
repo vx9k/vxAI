@@ -1,8 +1,18 @@
 import { Client, EmbedBuilder, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
-import { buildMemoryContext, estimateTokens, retrieveArchived, trimHistory } from "./context.js";
+import {
+  buildMemoryContext,
+  describeSituation,
+  estimateTokens,
+  rankFacts,
+  retrieveArchived,
+  scopeToAuthor,
+  trimHistory,
+  withAges,
+} from "./context.js";
 import { formatUptime } from "./format.js";
 import { filterStaleCapabilityClaims } from "./history.js";
+import { resolveMentions } from "./mentions.js";
 import { splitForChat } from "./messages.js";
 import { AMBIENT_INSTRUCTION, composeSystemPrompt } from "./prompt.js";
 import { executeToolCall, TOOL_DEFINITIONS, type ToolContext } from "./tools.js";
@@ -26,6 +36,7 @@ import {
   isStopPhrase,
   parseCommand,
   shouldRespond,
+  speakerName,
   splitMessage,
   stripBotMention,
   type TriggerInput,
@@ -81,6 +92,46 @@ const COMMAND_HELP: readonly CommandHelp[] = [
 
 const HUMAN_COMMANDS = new Set(COMMAND_HELP.flatMap((entry) => entry.names));
 const MAX_LOCAL_TOOL_STEPS = 4;
+/** How many channel facts to consider relevant enough to inject on a turn. */
+const CHANNEL_FACT_LIMIT = 5;
+/** How much of the replied-to message to show the model. */
+const REPLY_CONTEXT_CHARS = 400;
+
+function channelNameOf(message: Message): string | null {
+  const name = (message.channel as { name?: string | null } | null | undefined)?.name;
+  return typeof name === "string" && name.trim() ? name.trim() : null;
+}
+
+function guildNameOf(message: Message): string | null {
+  const name = (message.guild as { name?: string | null } | null | undefined)?.name;
+  return typeof name === "string" && name.trim() ? name.trim() : null;
+}
+
+/** People the current message explicitly names, so the model can map a ping to a person. */
+function mentionParticipants(message: Message, botId: string | undefined): Array<{ name: string; id: string }> {
+  const seen = new Set<string>();
+  const people: Array<{ name: string; id: string }> = [];
+  for (const user of message.mentions ?? []) {
+    if (user.id === botId || seen.has(user.id)) continue;
+    seen.add(user.id);
+    people.push({ name: speakerName(user), id: user.id });
+  }
+  return people;
+}
+
+/** The message being replied to never reached the model before, which broke every "that one" reference. */
+function describeRepliedMessage(message: Message): string | null {
+  const referenced = message.referencedMessage;
+  if (!referenced) return null;
+  const raw = typeof referenced.content === "string" ? referenced.content : "";
+  const resolved = resolveMentions(raw, referenced.mentions ?? []).trim();
+  if (!resolved) return null;
+  const clipped =
+    resolved.length > REPLY_CONTEXT_CHARS
+      ? `${resolved.slice(0, REPLY_CONTEXT_CHARS).trimEnd()}…`
+      : resolved;
+  return `[${speakerName(referenced.author)} said, in the message being replied to]: ${clipped}`;
+}
 
 function conversationKey(message: Message): string {
   return message.webhookId
@@ -373,6 +424,7 @@ async function handleCommand(message: Message, command: { name: string; args: st
       try {
         const response = await client.searchMessages({
           content: query,
+          channelIds: [message.channelId],
           hitsPerPage: 3,
           sortBy: "timestamp",
           sortOrder: "desc",
@@ -607,8 +659,13 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     return;
   }
 
-  const authorName = message.author.globalName ?? message.author.username;
-  const userContent = formatUserContent(authorName, clipInput(text, config.maxInputChars));
+  const authorName = speakerName(message.author, message.member?.nick ?? null);
+  const readableText = resolveMentions(text, message.mentions ?? []);
+  const replyContext = describeRepliedMessage(message);
+  const clippedText = clipInput(readableText, config.maxInputChars);
+  const userContent = replyContext
+    ? `${replyContext}\n${formatUserContent(authorName, clippedText)}`
+    : formatUserContent(authorName, clippedText);
   const channel = message.channel;
 
   await queue.run(message.channelId, async () => {
@@ -622,21 +679,47 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
 
     await maybeUpdateSummary(message, deps);
 
-    const history = trimHistory(
-      filterStaleCapabilityClaims(memory.history(message.channelId)),
+    // In a group conversation the bot is meant to follow everyone; in a one-to-one
+    // conversation other people's turns are noise and cause unrelated-context drift.
+    const channelWide =
+      config.respondToAll ||
+      (isBridged && config.bridgeRespondToAll) ||
+      activeThreads.has(message.channelId);
+    const recent = filterStaleCapabilityClaims(memory.history(message.channelId));
+    const transcript = trimHistory(
+      withAges(channelWide ? recent : scopeToAuthor(recent, message.author.id), nowMs),
       config.historyMaxTokens,
     );
     const includeUserFacts =
       config.userMemoryInGuilds || isDM || activeThreads.has(message.channelId);
     const memoryContext = buildMemoryContext({
-      summary: memory.summary(message.channelId),
-      channelFacts: memory.channelFacts(message.channelId),
+      // A channel-wide summary at the start of a fresh conversation is pure noise.
+      summary: transcript.length > 0 ? memory.summary(message.channelId) : null,
+      channelFacts: rankFacts(memory.channelFacts(message.channelId), text, CHANNEL_FACT_LIMIT),
       userFacts: includeUserFacts ? memory.userFacts(message.author.id) : [],
-      retrieved: retrieveArchived(memory.archived(message.channelId), text, config.memoryRetrievalLimit),
+      retrieved: retrieveArchived(
+        memory.archived(message.channelId),
+        text,
+        config.memoryRetrievalLimit,
+        channelWide ? null : message.author.id,
+      ),
     });
-    const systemContent = `${composeSystemPrompt(config.systemPrompt, config.insultResponse)}${
-      ambient ? ` ${AMBIENT_INSTRUCTION}` : ""
-    }${memoryContext ? `\n\n${memoryContext}` : ""}`;
+    const situation = describeSituation({
+      now: nowMs,
+      isDM,
+      channelName: channelNameOf(message),
+      guildName: guildNameOf(message),
+      participants: mentionParticipants(message, botUser.id),
+    });
+    const systemContent = [
+      `${composeSystemPrompt(config.systemPrompt, config.insultResponse)}${
+        ambient ? ` ${AMBIENT_INSTRUCTION}` : ""
+      }`,
+      `situation:\n${situation}`,
+      memoryContext,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     const userMessageContent: ChatContent =
       inputImages.length > 0
         ? [
@@ -646,7 +729,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
         : userContent;
     const messages: ChatMessage[] = [
       { role: "system", content: systemContent },
-      ...history.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
+      ...transcript.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
       { role: "user", content: userMessageContent },
     ];
 
@@ -748,6 +831,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       message.channelId,
       userContent,
       extracted.text || (images.length > 0 ? "[sent an image]" : links.join("\n") || finalContent),
+      message.author.id,
     );
     logger.debug("Replied", {
       channelId: message.channelId,

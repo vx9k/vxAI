@@ -127,3 +127,61 @@ test("unknown tools and malformed arguments are reported safely", async () => {
     /arguments/i,
   );
 });
+
+function searchContext(
+  calls: unknown[],
+  message: Record<string, unknown> = {},
+): ReturnType<typeof fakeContext> {
+  return fakeContext({
+    message,
+    client: {
+      searchMessages: async (options: unknown) => {
+        calls.push(options);
+        return { messages: [{ content: "found it" }], total: 1 };
+      },
+    },
+  });
+}
+
+test("search_messages stays inside the current channel by default", async () => {
+  const calls: unknown[] = [];
+  const { context } = searchContext(calls);
+  const result = await executeToolCall(toolCall("search_messages", { query: "cats" }), context);
+
+  assert.deepEqual(calls[0], {
+    content: "cats",
+    hitsPerPage: 3,
+    sortBy: "timestamp",
+    sortOrder: "desc",
+    channelIds: ["c1"],
+  });
+  assert.match(result, /found it/);
+});
+
+test("search_messages widens to the whole server only when asked", async () => {
+  const calls: unknown[] = [];
+  const { context } = searchContext(calls, { guildId: "g1" });
+  await executeToolCall(toolCall("search_messages", { query: "cats", all_channels: true }), context);
+
+  assert.deepEqual(calls[0], {
+    content: "cats",
+    hitsPerPage: 3,
+    sortBy: "timestamp",
+    sortOrder: "desc",
+    contextGuildId: "g1",
+  });
+});
+
+test("all_channels cannot widen a direct message beyond its channel", async () => {
+  const calls: unknown[] = [];
+  const { context } = searchContext(calls);
+  await executeToolCall(toolCall("search_messages", { query: "cats", all_channels: true }), context);
+
+  assert.deepEqual(calls[0], {
+    content: "cats",
+    hitsPerPage: 3,
+    sortBy: "timestamp",
+    sortOrder: "desc",
+    channelIds: ["c1"],
+  });
+});

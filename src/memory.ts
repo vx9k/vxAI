@@ -9,6 +9,8 @@ export interface StoredMessage {
   role: ChatRole;
   content: string;
   ts: number;
+  /** Author of a user turn. `null` for assistant turns and for entries written before schema 4. */
+  authorId?: string | null;
 }
 
 interface ChannelRecord {
@@ -31,7 +33,10 @@ interface PersistedFile {
   users: Record<string, UserRecord>;
 }
 
-export const MEMORY_VERSION = 3 as const;
+export const MEMORY_VERSION = 4 as const;
+
+/** Older schemas that still load forward without losing data. */
+const COMPATIBLE_VERSIONS = new Set([2, 3, MEMORY_VERSION]);
 
 export interface MemoryOptions {
   path: string | null;
@@ -66,7 +71,12 @@ function normalizeMessages(value: unknown): StoredMessage[] {
         typeof (message as StoredMessage).content === "string" &&
         typeof (message as StoredMessage).ts === "number",
     )
-    .map((message) => ({ role: message.role, content: message.content, ts: message.ts }));
+    .map((message) => ({
+      role: message.role,
+      content: message.content,
+      ts: message.ts,
+      authorId: typeof message.authorId === "string" ? message.authorId : null,
+    }));
 }
 
 function normalizeFacts(value: unknown, maxFacts: number): string[] {
@@ -118,7 +128,7 @@ export class ConversationMemory {
       }
 
       const version = typeof parsed.version === "number" ? parsed.version : null;
-      if (version !== MEMORY_VERSION && version !== 2) {
+      if (version === null || !COMPATIBLE_VERSIONS.has(version)) {
         this.archiveFile(path, version);
         return;
       }
@@ -142,7 +152,7 @@ export class ConversationMemory {
         });
       }
 
-      if (version === MEMORY_VERSION && parsed.users && typeof parsed.users === "object") {
+      if (version >= 3 && parsed.users && typeof parsed.users === "object") {
         for (const [userId, rawRecord] of Object.entries(parsed.users as Record<string, unknown>)) {
           const record = rawRecord as Record<string, unknown> | null;
           if (!record) continue;
@@ -159,8 +169,12 @@ export class ConversationMemory {
       this.enforceChannelLimit();
       this.enforceUserLimit();
 
-      if (version === 2) {
-        this.options.logger?.info("Migrated conversation memory to version 3", { path });
+      if (version !== MEMORY_VERSION) {
+        this.options.logger?.info("Migrated conversation memory", {
+          path,
+          from: version,
+          to: MEMORY_VERSION,
+        });
         this.queueSave();
       }
     } catch (error) {
@@ -295,10 +309,15 @@ export class ConversationMemory {
     this.queueSave();
   }
 
-  appendTurn(channelId: string, userContent: string, assistantContent: string): void {
+  appendTurn(
+    channelId: string,
+    userContent: string,
+    assistantContent: string,
+    authorId: string | null = null,
+  ): void {
     const ts = this.now();
-    this.add(channelId, { role: "user", content: userContent, ts });
-    this.add(channelId, { role: "assistant", content: assistantContent, ts });
+    this.add(channelId, { role: "user", content: userContent, ts, authorId });
+    this.add(channelId, { role: "assistant", content: assistantContent, ts, authorId: null });
   }
 
   /** Forget a channel's messages, archive, summary and channel facts. */
