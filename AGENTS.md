@@ -12,6 +12,7 @@ Key docs:
 - OpenRouter API: https://openrouter.ai/docs/
 - OpenRouter Chat Completions reference: https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion
 - OpenRouter reasoning tokens: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+- OpenRouter server tools (web search/datetime/web fetch): https://openrouter.ai/docs/guides/features/server-tools
 - OpenRouter models: https://openrouter.ai/models
 - Default model: `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`
 
@@ -53,7 +54,7 @@ test/             one test file per module (strict TypeScript)
 ## Conventions
 
 - Keep runtime dependencies minimal. `@fluxerjs/core` is currently the only runtime dependency; OpenRouter is called with native `fetch`.
-- Default model/reasoning lives in `src/config.ts` (`deepseek/deepseek-v4.1-flash`, `low`, hidden reasoning). The default persona in `DEFAULT_SYSTEM_PROMPT` is an absolute silly derp: all lowercase, zero emojis, no ai-slop writing, but must stay honest and careful for serious topics. Canned bot replies should follow the same lowercase, emoji-free style.
+- Default model/reasoning lives in `src/config.ts` (`deepseek/deepseek-v4.1-flash`, `low`, hidden reasoning). The default persona in `DEFAULT_SYSTEM_PROMPT` is a reliable, thoughtful companion: all lowercase, zero emojis, no corporate ai-slop, honest about uncertainty, optional single kaomoji. Canned bot replies follow the same lowercase, emoji-free style.
 - Use dependency injection for testability (e.g. `OpenRouterClient` accepts `fetchImpl`/`sleep`; `handleMessage` takes `BotDeps`).
 - Keep the test suite hermetic: no real network calls, no real tokens, no writes outside temp dirs. Tests must not require Fluxer/OpenRouter credentials.
 - Log through `src/logger.ts`. Never log tokens, API keys, or full message content at info level.

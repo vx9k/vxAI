@@ -176,6 +176,50 @@ test("requires at least one message", async () => {
   await assert.rejects(() => client.chat({ messages: [] }), /At least one message/);
 });
 
+test("adds OpenRouter server tools and tool limits to the request", async () => {
+  let body: Record<string, unknown> = {};
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "deepseek/deepseek-v4.1-flash",
+    fetchImpl: async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return jsonResponse(okBody);
+    },
+  });
+
+  await client.chat({
+    messages: [{ role: "user", content: "what happened in the news today?" }],
+    serverTools: {
+      names: ["web_search", "datetime", "web_fetch"],
+      webSearch: { maxResults: 3, maxUses: 1 },
+      maxToolCalls: 2,
+    },
+  });
+
+  assert.deepEqual(body.tools, [
+    { type: "openrouter:web_search", parameters: { max_results: 3, max_uses: 1 } },
+    { type: "openrouter:datetime" },
+    { type: "openrouter:web_fetch" },
+  ]);
+  assert.equal(body.max_tool_calls, 2);
+});
+
+test("omits server tools and their limits when none are configured", async () => {
+  let body: Record<string, unknown> = {};
+  const client = new OpenRouterClient({
+    apiKey: "k",
+    defaultModel: "m",
+    fetchImpl: async (_input, init) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return jsonResponse(okBody);
+    },
+  });
+
+  await client.chat({ messages: [{ role: "user", content: "hi" }], serverTools: { names: [], maxToolCalls: 5 } });
+  assert.equal(body.tools, undefined);
+  assert.equal(body.max_tool_calls, undefined);
+});
+
 test("validates the API key through /key and parses key info", async () => {
   let captured: { url: string; init: RequestInit } | null = null;
   const client = new OpenRouterClient({

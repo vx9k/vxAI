@@ -2,6 +2,17 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] — 2026-12-15
+
+### Added
+
+- OpenRouter server tools support: `web_search`, `datetime`, and opt-in `web_fetch`, with `OPENROUTER_SERVER_TOOLS`, result/search caps, and `max_tool_calls`.
+- Web search and datetime are enabled by default, so the companion can ground time-sensitive answers.
+
+### Changed
+
+- Default persona replaced with a reliable, thoughtful companion prompt: clear, honest about uncertainty, no corporate ai-slop, lowercase, no emojis, and an optional single kaomoji when something is genuinely cool.
+
 ## [0.2.2] — 2026-12-15
 
 ### Added

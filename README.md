@@ -1,16 +1,17 @@
 # vxAI
 
-**vxAI** is an open-source, absolutely derpy AI companion bot for [Fluxer](https://fluxer.app), powered by [OpenRouter](https://openrouter.ai) with **DeepSeek** on low thinking mode. It remembers the flow of a conversation per channel, replies naturally in DMs, mentions, and reply threads, and can be given any personality you like.
+**vxAI** is an open-source, reliable AI companion bot for [Fluxer](https://fluxer.app), powered by [OpenRouter](https://openrouter.ai) with **DeepSeek** on low thinking mode. It remembers the flow of a conversation per channel, replies naturally in DMs, mentions, and reply threads, can search the web for current information, and can be given any personality you like.
 
 Licensed under [AGPL-3.0-or-later](LICENSE).
 
 ## Features
 
-- 🤖 **Derpy AI companion** — absolute silly derp energy with all-lowercase replies, zero emojis and no ai-slop; customise with `SYSTEM_PROMPT`
+- 🤖 **Reliable AI companion** — clear, honest and genuinely helpful, with all-lowercase replies, zero emojis and no corporate ai-slop; occasional kaomoji when something is cool
 - 🐋 **DeepSeek on low thinking mode** — defaults to `deepseek/deepseek-v4.1-flash` with OpenRouter `reasoning: { effort: "low" }`
+- 🌐 **Web-aware** — OpenRouter server tools for web search and datetime by default, with optional web fetch
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
 - 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
-- 🔀 **Any OpenRouter model** — change `OPENROUTER_MODEL` and `OPENROUTER_REASONING_EFFORT`, with retries, timeouts, and optional attribution headers
+- 🔀 **Any OpenRouter model** — change `OPENROUTER_MODEL`, thinking effort and server tools, with retries, timeouts, and optional attribution headers
 - 🛡️ **Safety controls** — startup API-key validation, guild/channel allowlists, per-user rate limiting, input clipping, no mention pings, and no leaking of secrets
 - 🔌 **Self-hosted Fluxer support** — instance discovery via `/.well-known/fluxer` when `FLUXER_INSTANCE_ORIGIN` is set
 - 🧩 **Pure TypeScript** — strict typing across `src/` and `test/`, minimal dependencies (`@fluxerjs/core` only at runtime)
@@ -33,7 +34,7 @@ Fluxer Gateway (WebSocket) ──▶ @fluxerjs/core ──▶ src/bot.ts
 
 Conversation memory is stored per channel in `data/memory.json` by default (configurable, or disable persistence with `STORE_PATH=none`). Each request sends the system prompt, the recent history for that channel, and the new user message. User messages are labelled with the speaker's display name so multi-user channels stay understandable.
 
-By default requests go to `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`: DeepSeek thinks a little before replying, and the reasoning text is hidden so only the derpy answer is posted. The default persona is an absolute silly derp: lowercase only, no emojis, no ai-slop writing, short chatty replies. It is instructed to be honest and drop the act for serious or real-world risky topics (health, safety, money, legal, emergencies).
+By default requests go to `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`: DeepSeek thinks a little before replying, and the reasoning text is hidden so only the answer is posted. Requests also include OpenRouter server tools for web search and current date/time, so the bot can ground time-sensitive answers without extra code. The default persona is a reliable, thoughtful companion: lowercase only, no emojis, no corporate ai-slop, honest about uncertainty, and careful with health, safety, money, legal and emergency topics.
 
 ## Quick start
 
@@ -114,7 +115,11 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `OPENROUTER_BASE_URL` | | `https://openrouter.ai/api/v1` | API base URL override |
 | `OPENROUTER_SITE_URL` | | — | `HTTP-Referer` attribution header |
 | `OPENROUTER_SITE_NAME` | | `vxAI` | `X-OpenRouter-Title` attribution header |
-| `SYSTEM_PROMPT` | | built-in derpy companion prompt | Custom persona/instructions |
+| `SYSTEM_PROMPT` | | built-in reliable companion prompt | Custom persona/instructions |
+| `OPENROUTER_SERVER_TOOLS` | | `web_search,datetime` | Comma-separated server tools: `web_search`, `datetime`, `web_fetch`; use `none` to disable |
+| `OPENROUTER_WEB_SEARCH_MAX_RESULTS` | | `5` | Max results per web search (`1`–`25`) |
+| `OPENROUTER_WEB_SEARCH_MAX_USES` | | `2` | Max searches per request (`1`–`10`) |
+| `OPENROUTER_MAX_TOOL_CALLS` | | `3` | Max server-tool steps per request (`1`–`30`) |
 | `OPENROUTER_MAX_TOKENS` | | `600` | Max completion tokens |
 | `OPENROUTER_TEMPERATURE` | | `0.9` | Sampling temperature (`0`–`2`) |
 | `OPENROUTER_TIMEOUT_MS` | | `60000` | Request timeout |
@@ -133,15 +138,23 @@ All configuration is done through environment variables (see [`.env.example`](.e
 
 ### Customising the companion
 
-The built-in persona is an absolute derp: it writes only in lowercase, never uses emojis, avoids ai-slop phrasing, and stays silly, spacey and a bit clueless — while staying kind and switching to honest, careful answers for serious topics. Override it with `SYSTEM_PROMPT` in `.env`, for example:
+The built-in persona is a reliable, thoughtful companion: it writes only in lowercase, never uses emojis, avoids corporate ai-slop, admits uncertainty, and uses at most one kaomoji when something is genuinely cool. Override it with `SYSTEM_PROMPT` in `.env`, for example:
 
 ```env
-SYSTEM_PROMPT="you are vxai, a cheerful space nerd who keeps replies short and warm. never claim to be human."
+SYSTEM_PROMPT="you are vxai, a calm space nerd who keeps replies short and warm. never claim to be human."
 ```
 
-To change how much DeepSeek thinks, set `OPENROUTER_REASONING_EFFORT` (`low` by default; `off` disables the reasoning field entirely).
+To change how much DeepSeek thinks, set `OPENROUTER_REASONING_EFFORT` (`low` by default; `off` disables the reasoning field entirely). If you pick a model that does not support `reasoning.effort`, set `OPENROUTER_REASONING_EFFORT=off`.
 
-If you pick a model that does not support `reasoning.effort`, set `OPENROUTER_REASONING_EFFORT=off`.
+### OpenRouter features
+
+vxAI uses OpenRouter's [server tools](https://openrouter.ai/docs/guides/features/server-tools) through the standard `tools` array:
+
+- **`web_search`** (default) — the model can search the web when it needs current information, with configurable result/search caps. Search calls cost extra OpenRouter credits (for example, Exa auto search is about $0.007/request plus tokens).
+- **`datetime`** (default) — gives the model the current date and time. Free and local to OpenRouter.
+- **`web_fetch`** (opt-in) — lets the model fetch a URL when that would help. Add it to `OPENROUTER_SERVER_TOOLS` if you want it.
+
+Set `OPENROUTER_SERVER_TOOLS=none` to turn server tools off entirely, and use `OPENROUTER_MAX_TOOL_CALLS` / `OPENROUTER_WEB_SEARCH_MAX_USES` to bound cost. Other OpenRouter features such as model fallbacks, provider routing, response healing and image generation can be added the same way if you need them.
 
 ## Development
 
@@ -191,6 +204,7 @@ See [AGENTS.md](AGENTS.md) for contributor and AI-agent guidelines, [CONTRIBUTIN
 - Never commit `.env`, tokens, API keys, or `data/` (already gitignored).
 - Logs never include credentials; startup errors only print the variable name / safe message.
 - Bot replies disable mention parsing and reply pings to prevent mention abuse.
+- With `web_search` or `web_fetch` enabled, search queries and URLs go through OpenRouter to its search/fetch backends; disable with `OPENROUTER_SERVER_TOOLS=none` if that is not acceptable.
 - If you believe you found a vulnerability, please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## License

@@ -208,6 +208,14 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
         maxTokens: config.maxTokens,
         sessionId: message.channelId,
         reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
+        serverTools: {
+          names: [...config.openrouterServerTools],
+          webSearch: {
+            maxResults: config.openrouterWebSearchMaxResults,
+            maxUses: config.openrouterWebSearchMaxUses,
+          },
+          maxToolCalls: config.openrouterMaxToolCalls,
+        },
       });
     } catch (error) {
       logger.error("OpenRouter chat failed", {

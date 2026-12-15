@@ -13,6 +13,21 @@ export interface ReasoningConfig {
   exclude?: boolean;
 }
 
+export const SERVER_TOOL_NAMES = ["web_search", "datetime", "web_fetch"] as const;
+
+export type ServerToolName = (typeof SERVER_TOOL_NAMES)[number];
+
+export interface WebSearchToolOptions {
+  maxResults?: number;
+  maxUses?: number;
+}
+
+export interface ServerToolOptions {
+  names: readonly ServerToolName[];
+  webSearch?: WebSearchToolOptions;
+  maxToolCalls?: number;
+}
+
 export interface OpenRouterUsage {
   promptTokens?: number;
   completionTokens?: number;
@@ -55,6 +70,8 @@ export interface ChatRequest {
   sessionId?: string;
   /** Overrides the client default. Pass null to omit the reasoning field. */
   reasoning?: ReasoningConfig | null;
+  /** OpenRouter server tools (web search, datetime, web fetch). */
+  serverTools?: ServerToolOptions;
   signal?: AbortSignal;
 }
 
@@ -79,6 +96,28 @@ const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildServerTools(options: ServerToolOptions): Array<Record<string, unknown>> {
+  const tools: Array<Record<string, unknown>> = [];
+
+  if (options.names.includes("web_search")) {
+    const parameters: Record<string, unknown> = {};
+    if (options.webSearch?.maxResults !== undefined) parameters.max_results = options.webSearch.maxResults;
+    if (options.webSearch?.maxUses !== undefined) parameters.max_uses = options.webSearch.maxUses;
+    tools.push({
+      type: "openrouter:web_search",
+      ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
+    });
+  }
+  if (options.names.includes("datetime")) {
+    tools.push({ type: "openrouter:datetime" });
+  }
+  if (options.names.includes("web_fetch")) {
+    tools.push({ type: "openrouter:web_fetch" });
+  }
+
+  return tools;
 }
 
 function extractContent(value: unknown): string {
@@ -162,6 +201,16 @@ export class OpenRouterClient {
         effort: reasoning.effort,
         ...(reasoning.exclude ? { exclude: true } : {}),
       };
+    }
+
+    if (request.serverTools) {
+      const tools = buildServerTools(request.serverTools);
+      if (tools.length > 0) {
+        body.tools = tools;
+        if (request.serverTools.maxToolCalls !== undefined) {
+          body.max_tool_calls = request.serverTools.maxToolCalls;
+        }
+      }
     }
 
     const headers: Record<string, string> = {

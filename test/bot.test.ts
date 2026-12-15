@@ -78,6 +78,10 @@ function createDeps(overrides: { config?: Partial<AppConfig>; chat?: (request: C
     fluxerInstanceOrigin: null,
     openrouterApiKey: "key",
     validateOpenRouterKey: true,
+    openrouterServerTools: new Set(["web_search", "datetime"]),
+    openrouterWebSearchMaxResults: 5,
+    openrouterWebSearchMaxUses: 2,
+    openrouterMaxToolCalls: 3,
     openrouterModel: "deepseek/deepseek-v4.1-flash",
     openrouterBaseUrl: "https://openrouter.ai/api/v1",
     openrouterSiteUrl: null,
@@ -162,6 +166,11 @@ test("replies in DMs and remembers the turn", async () => {
   ]);
   assert.equal(calls[0]?.sessionId, "c1");
   assert.deepEqual(calls[0]?.reasoning, { effort: "low", exclude: true });
+  assert.deepEqual(calls[0]?.serverTools, {
+    names: ["web_search", "datetime"],
+    webSearch: { maxResults: 5, maxUses: 2 },
+    maxToolCalls: 3,
+  });
   assert.equal(sent[0]?.kind, "reply");
   assert.equal(sent[0]?.content, "Hi there!");
   assert.deepEqual(sent[0]?.allowedMentions, { parse: [], repliedUser: false });
@@ -295,6 +304,13 @@ test("can disable reasoning when OPENROUTER_REASONING_EFFORT is off", async () =
   await handleMessage(message, deps);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.reasoning, null);
+});
+
+test("can disable server tools with an empty config", async () => {
+  const { deps, calls } = createDeps({ config: { openrouterServerTools: new Set() } });
+  const { message } = createFakeMessage({ content: "hi" });
+  await handleMessage(message, deps);
+  assert.deepEqual(calls[0]?.serverTools?.names, []);
 });
 
 test("answers attachment-only messages without calling the AI", async () => {

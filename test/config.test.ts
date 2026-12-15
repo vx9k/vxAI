@@ -17,6 +17,10 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.systemPrompt, DEFAULT_SYSTEM_PROMPT);
   assert.equal(config.reasoningEffort, "low");
   assert.equal(config.validateOpenRouterKey, true);
+  assert.deepEqual([...config.openrouterServerTools], ["web_search", "datetime"]);
+  assert.equal(config.openrouterWebSearchMaxResults, 5);
+  assert.equal(config.openrouterWebSearchMaxUses, 2);
+  assert.equal(config.openrouterMaxToolCalls, 3);
   assert.equal(config.maxTokens, 600);
   assert.equal(config.temperature, 0.9);
   assert.equal(config.maxHistoryMessages, 24);
@@ -93,18 +97,42 @@ test("rejects invalid values without echoing secrets", () => {
   assert.throws(() => loadConfig({ ...baseEnv, RATE_LIMIT_PER_MINUTE: "-1" }), /RATE_LIMIT_PER_MINUTE/);
 });
 
-test("default companion prompt is derpy, lowercase, emoji-free and anti-ai-slop", () => {
+test("default companion prompt is reliable, lowercase, anti-corporate-slop and kaomoji-aware", () => {
   assert.equal(DEFAULT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT.toLowerCase());
   assert.doesNotMatch(DEFAULT_SYSTEM_PROMPT, /\p{Extended_Pictographic}/u);
 
   const prompt = DEFAULT_SYSTEM_PROMPT.toLowerCase();
-  assert.match(prompt, /derp|silly/);
+  assert.match(prompt, /reliable/);
+  assert.match(prompt, /genuinely helpful/);
+  assert.match(prompt, /don't write corporate slop/);
+  assert.match(prompt, /honest about uncertainty/);
+  assert.match(prompt, /kaomoji/);
   assert.match(prompt, /lowercase/);
-  assert.match(prompt, /never use capital letters/);
-  assert.match(prompt, /emojis/);
-  assert.match(prompt, /ai-slop/);
-  assert.match(prompt, /honest/);
-  assert.match(prompt, /serious/);
+  assert.doesNotMatch(prompt, /ducks|socks/);
+});
+
+test("parses and validates OpenRouter server tools", () => {
+  const defaults = loadConfig(baseEnv);
+  assert.deepEqual([...defaults.openrouterServerTools], ["web_search", "datetime"]);
+
+  const custom = loadConfig({
+    ...baseEnv,
+    OPENROUTER_SERVER_TOOLS: "web-fetch, web_search",
+    OPENROUTER_WEB_SEARCH_MAX_RESULTS: "3",
+    OPENROUTER_WEB_SEARCH_MAX_USES: "1",
+    OPENROUTER_MAX_TOOL_CALLS: "2",
+  });
+  assert.deepEqual([...custom.openrouterServerTools], ["web_fetch", "web_search"]);
+  assert.equal(custom.openrouterWebSearchMaxResults, 3);
+  assert.equal(custom.openrouterWebSearchMaxUses, 1);
+  assert.equal(custom.openrouterMaxToolCalls, 2);
+
+  assert.deepEqual([...loadConfig({ ...baseEnv, OPENROUTER_SERVER_TOOLS: "none" }).openrouterServerTools], []);
+  assert.deepEqual([...loadConfig({ ...baseEnv, OPENROUTER_SERVER_TOOLS: "off" }).openrouterServerTools], []);
+  assert.throws(
+    () => loadConfig({ ...baseEnv, OPENROUTER_SERVER_TOOLS: "shell" }),
+    /OPENROUTER_SERVER_TOOLS/,
+  );
 });
 
 test("allows disabling startup API key validation", () => {
