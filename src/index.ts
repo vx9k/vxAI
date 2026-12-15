@@ -1,6 +1,7 @@
 import { loadEnvFile } from "node:process";
 import { attachHandlers, createFluxerClient } from "./bot.js";
 import { loadConfig } from "./config.js";
+import { resolveImageAttachments, type ImageCandidate } from "./images.js";
 import { KeyedQueue } from "./keyed-queue.js";
 import { createLogger } from "./logger.js";
 import { ConversationMemory } from "./memory.js";
@@ -52,6 +53,8 @@ async function main(): Promise<void> {
     logger,
     rateLimiter: new RateLimiter(config.rateLimitPerMinute),
     queue: new KeyedQueue(),
+    resolveImages: (candidates: ImageCandidate[], maxImages: number) =>
+      resolveImageAttachments(candidates, maxImages),
   };
   attachHandlers(deps);
 

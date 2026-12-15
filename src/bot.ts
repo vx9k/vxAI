@@ -1,6 +1,10 @@
 import { Client, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
-import { extractImages, type ImageAttachment } from "./images.js";
+import {
+  extractImageCandidates,
+  type ImageAttachment,
+  type ImageCandidate,
+} from "./images.js";
 import type { KeyedQueue } from "./keyed-queue.js";
 import type { Logger } from "./logger.js";
 import type { ConversationMemory } from "./memory.js";
@@ -29,6 +33,7 @@ export interface BotDeps {
   logger: Logger;
   rateLimiter: RateLimiter;
   queue: KeyedQueue;
+  resolveImages: (candidates: ImageCandidate[], maxImages: number) => Promise<ImageAttachment[]>;
 }
 
 const HUMAN_COMMANDS = new Set(["help", "start", "reset", "forget", "clear", "ping", "model"]);
@@ -60,7 +65,7 @@ export function helpText(config: AppConfig): string {
     `\`${p}ping\` — check that i'm alive`,
     `\`${p}model\` — show the current openrouter model`,
     "",
-    "ask me for a picture and i'll send one if i can find a good direct image link.",
+    "ask me for a picture and i'll send one if i can find a good link with an image.",
     `powered by openrouter with deepseek on low thinking (\`${config.openrouterModel}\`).`,
   ].join("\n");
 }
@@ -135,7 +140,7 @@ async function handleCommand(message: Message, command: { name: string; args: st
  * conversation memory and the OpenRouter call.
  */
 export async function handleMessage(message: Message, deps: BotDeps): Promise<void> {
-  const { config, client, memory, ai, logger, rateLimiter, queue } = deps;
+  const { config, client, memory, ai, logger, rateLimiter, queue, resolveImages } = deps;
   const botUser = client.user;
   if (!botUser) return;
 
@@ -230,27 +235,45 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       return;
     }
 
-    const extracted = extractImages(result.content);
-    const replyText = extracted.text || (extracted.images.length > 0 ? "here you go" : result.content);
+    const extracted = extractImageCandidates(result.content);
+    let images: ImageAttachment[] = [];
+    if (extracted.candidates.length > 0) {
+      try {
+        images = await resolveImages(extracted.candidates, 1);
+      } catch (error) {
+        logger.warn("Could not resolve image attachment", {
+          channelId: message.channelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
-    memory.appendTurn(message.channelId, userContent, extracted.text || "[sent an image]");
+    const links = extracted.candidates.map((candidate) => candidate.url);
+    const replyText =
+      extracted.text || (images.length > 0 ? "here you go" : links.join("\n") || result.content);
+
+    memory.appendTurn(
+      message.channelId,
+      userContent,
+      extracted.text || (images.length > 0 ? "[sent an image]" : links.join("\n") || result.content),
+    );
     logger.debug("Replied", {
       channelId: message.channelId,
       model: result.model,
-      images: extracted.images.length,
+      images: images.length,
       promptTokens: result.usage?.promptTokens,
       completionTokens: result.usage?.completionTokens,
     });
 
     try {
-      await replyChunks(message, splitMessage(replyText), extracted.images);
+      await replyChunks(message, splitMessage(replyText), images);
     } catch (error) {
       logger.warn("Could not send reply", {
         channelId: message.channelId,
         error: error instanceof Error ? error.message : String(error),
       });
-      if (extracted.images.length > 0) {
-        const fallback = [extracted.text, ...extracted.images.map((image) => image.url)]
+      if (images.length > 0) {
+        const fallback = [extracted.text, ...images.map((image) => image.url)]
           .filter(Boolean)
           .join("\n");
         try {

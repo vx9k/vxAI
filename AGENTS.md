@@ -59,7 +59,7 @@ test/             one test file per module (strict TypeScript)
 - Keep the test suite hermetic: no real network calls, no real tokens, no writes outside temp dirs. Tests must not require Fluxer/OpenRouter credentials.
 - Log through `src/logger.ts`. Never log tokens, API keys, or full message content at info level.
 - User-facing replies go through `replyChunks` with `allowedMentions: { parse: [], repliedUser: false }`. Do not enable mention parsing in model output.
-- Image sending is attachment-only: the model emits `image: <https image url>` and `src/images.ts` extracts it, rejects unsafe/non-image URLs, and attaches it through Fluxer's `files` option. Do not add image generation.
+- Image sending is attachment-only: the model emits `image: <https url>` and `src/images.ts` extracts it. Direct image URLs are attached; page URLs are fetched (10s/2MB cap, public HTTPS only) and their main image (`og:image`, `twitter:image`, `image_src`, first `<img>`) is attached. Do not add image generation.
 - When changing environment variables, update all of: `src/config.ts`, `.env.example`, `README.md` configuration table, and add config tests where useful.
 - Preserve AGPL-3.0-or-later licensing. New files should be compatible with AGPL-3.0-or-later; do not add dependencies with incompatible licenses.
 - Do not commit `.env`, real credentials, `data/`, or `dist/`.

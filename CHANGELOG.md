@@ -2,6 +2,18 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] — 2026-12-15
+
+### Added
+
+- Page-to-image resolution: when the model emits `image: <page url>`, vxAI fetches the page, extracts its main image (`og:image`, `og:image:secure_url`, `twitter:image`, `image_src`, first `<img>`) and attaches it to Fluxer.
+- HTML fetch safety limits (10s timeout, 2 MB cap) and re-validation of relative/final image URLs.
+- Tests for page image extraction, relative images, non-HTML pages and unsafe URL rejection.
+
+### Changed
+
+- Image prompt now accepts either direct image URLs or pages that contain the image.
+
 ## [0.4.0] — 2026-12-15
 
 ### Added

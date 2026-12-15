@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { Client, Message } from "@fluxerjs/core";
 import { handleMessage, type BotDeps } from "../src/bot.js";
 import type { AppConfig } from "../src/config.js";
+import { resolveImageAttachments } from "../src/images.js";
 import { KeyedQueue } from "../src/keyed-queue.js";
 import { createLogger } from "../src/logger.js";
 import { ConversationMemory } from "../src/memory.js";
@@ -92,7 +93,13 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
   };
 }
 
-function createDeps(overrides: { config?: Partial<AppConfig>; chat?: (request: ChatRequest) => Promise<ChatResult> } = {}) {
+function createDeps(
+  overrides: {
+    config?: Partial<AppConfig>;
+    chat?: (request: ChatRequest) => Promise<ChatResult>;
+    resolveImages?: BotDeps["resolveImages"];
+  } = {},
+) {
   const config: AppConfig = {
     fluxerBotToken: "token",
     fluxerInstanceOrigin: null,
@@ -146,6 +153,7 @@ function createDeps(overrides: { config?: Partial<AppConfig>; chat?: (request: C
     logger,
     rateLimiter: new RateLimiter(config.rateLimitPerMinute),
     queue: new KeyedQueue(),
+    resolveImages: overrides.resolveImages ?? resolveImageAttachments,
   };
 
   const wrappedDeps: BotDeps = {
@@ -364,6 +372,32 @@ test("does not attach unsafe or non-image URLs", async () => {
 
   assert.equal(sent[0]?.files, undefined);
   assert.match(sent[0]?.content ?? "", /127\.0\.0\.1/);
+});
+
+test("resolves a page URL from the model into an attached image", async () => {
+  const { deps } = createDeps({
+    chat: async () => ({ content: "here is a cat page\nimage: https://example.com/cats", model: "m" }),
+    resolveImages: async () => [{ name: "image-1.jpg", url: "https://cdn.example.com/cat.jpg" }],
+  });
+  const { message, sent } = createFakeMessage({ content: "find me a kitty" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(sent[0]?.content, "here is a cat page");
+  assert.deepEqual(sent[0]?.files, [{ name: "image-1.jpg", url: "https://cdn.example.com/cat.jpg" }]);
+});
+
+test("falls back to the link when page image resolution fails", async () => {
+  const { deps } = createDeps({
+    chat: async () => ({ content: "image: https://example.com/cats", model: "m" }),
+    resolveImages: async () => [],
+  });
+  const { message, sent } = createFakeMessage({ content: "find me a kitty" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(sent[0]?.content, "https://example.com/cats");
+  assert.equal(sent[0]?.files, undefined);
 });
 
 test("can disable server tools with an empty config", async () => {
