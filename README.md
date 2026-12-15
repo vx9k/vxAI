@@ -118,6 +118,8 @@ Name triggers are deliberately conservative: a bare `vxai`, a greeting such as â
 
 Conversation history is stored per channel and filtered before each request. Assistant messages that claim the bot cannot see/send images are dropped, and every system prompt includes a current-capabilities block: image vision, OCR, outgoing image attachments, reactions, pins, search and threads. Older memory files (schema version 1) are archived and rebuilt under the current version so stale denials do not stick around.
 
+History is also trimmed to `HISTORY_MAX_TOKENS` (approximate, newest-first) in addition to `HISTORY_MAX_MESSAGES`. This keeps a busy channel from sending an oversized context while retaining the most recent turns. The current user message is always included even when old history has to be dropped.
+
 ### Images and OCR
 
 vxAI sends image attachments to the model as OpenRouter `image_url` content parts. It includes images from the current message and from the message you replied to, up to `MAX_INPUT_IMAGES`, skipping files larger than `MAX_INPUT_IMAGE_BYTES`. Supported types: png, jpeg, webp, gif and avif.
@@ -210,6 +212,7 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `OPENROUTER_TIMEOUT_MS` | | `60000` | Request timeout |
 | `OPENROUTER_MAX_RETRIES` | | `1` | Retries for 429/5xx/network errors |
 | `HISTORY_MAX_MESSAGES` | | `24` | Messages kept per channel (`0` disables memory) |
+| `HISTORY_MAX_TOKENS` | | `6000` | Approximate token budget for history sent per request (`0` disables) |
 | `HISTORY_TTL_MS` | | `604800000` (7 days) | Expire messages older than this (`0` = never) |
 | `HISTORY_MAX_CHANNELS` | | `500` | Max channels retained in memory |
 | `STORE_PATH` | | `data/memory.json` | Persistence file; `none`/empty = in-memory only |

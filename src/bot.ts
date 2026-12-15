@@ -1,5 +1,6 @@
 import { Client, EmbedBuilder, Events, type Message } from "@fluxerjs/core";
 import type { AppConfig } from "./config.js";
+import { trimHistory } from "./context.js";
 import { formatUptime } from "./format.js";
 import { filterStaleCapabilityClaims } from "./history.js";
 import { splitForChat } from "./messages.js";
@@ -428,7 +429,10 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
       }
     }
 
-    const history = filterStaleCapabilityClaims(memory.history(message.channelId));
+    const history = trimHistory(
+      filterStaleCapabilityClaims(memory.history(message.channelId)),
+      config.historyMaxTokens,
+    );
     const userMessageContent: ChatContent =
       inputImages.length > 0
         ? [

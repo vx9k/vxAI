@@ -47,6 +47,7 @@ export interface AppConfig {
   requestTimeoutMs: number;
   maxRetries: number;
   maxHistoryMessages: number;
+  historyMaxTokens: number;
   historyTtlMs: number;
   maxChannels: number;
   storePath: string | null;
@@ -228,6 +229,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     requestTimeoutMs: intValue(env, "OPENROUTER_TIMEOUT_MS", 60_000, 1_000, 300_000),
     maxRetries: intValue(env, "OPENROUTER_MAX_RETRIES", 1, 0, 5),
     maxHistoryMessages: intValue(env, "HISTORY_MAX_MESSAGES", 24, 0, 200),
+    historyMaxTokens: intValue(env, "HISTORY_MAX_TOKENS", 6000, 0, 100_000),
     historyTtlMs: intValue(env, "HISTORY_TTL_MS", 7 * 24 * 60 * 60 * 1000, 0, 365 * 24 * 60 * 60 * 1000),
     maxChannels: intValue(env, "HISTORY_MAX_CHANNELS", 500, 1, 100_000),
     storePath,

@@ -24,6 +24,7 @@ test("loads required values and sensible defaults", () => {
   assert.equal(config.maxTokens, 600);
   assert.equal(config.temperature, 0.9);
   assert.equal(config.maxHistoryMessages, 24);
+  assert.equal(config.historyMaxTokens, 6000);
   assert.equal(config.storePath, "data/memory.json");
   assert.equal(config.prefix, "!");
   assert.equal(config.botName, "vxai");
@@ -57,6 +58,7 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
     OPENROUTER_MAX_TOKENS: "1024",
     OPENROUTER_TEMPERATURE: "0.25",
     HISTORY_MAX_MESSAGES: "8",
+    HISTORY_MAX_TOKENS: "1200",
     HISTORY_TTL_MS: "0",
     STORE_PATH: "none",
     BOT_PREFIX: "/",
@@ -88,6 +90,7 @@ test("parses overrides, lists, booleans and disabled persistence", () => {
   assert.equal(config.maxTokens, 1024);
   assert.equal(config.temperature, 0.25);
   assert.equal(config.maxHistoryMessages, 8);
+  assert.equal(config.historyMaxTokens, 1200);
   assert.equal(config.historyTtlMs, 0);
   assert.equal(config.storePath, null);
   assert.equal(config.prefix, "/");

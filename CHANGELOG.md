@@ -2,6 +2,16 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] — 2026-12-15
+
+### Added
+
+- Token-aware context budgeting: `HISTORY_MAX_TOKENS` (default 6000) trims old history by approximate token cost, newest-first, in addition to the message cap.
+
+### Changed
+
+- History is filtered for stale capability claims and token-trimmed before each OpenRouter request; the current user message is always included.
+
 ## [0.11.0] — 2026-12-15
 
 ### Added

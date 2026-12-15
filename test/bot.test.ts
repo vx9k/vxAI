@@ -170,6 +170,7 @@ function createDeps(
     requestTimeoutMs: 1000,
     maxRetries: 0,
     maxHistoryMessages: 10,
+    historyMaxTokens: 6000,
     historyTtlMs: 0,
     maxChannels: 10,
     storePath: null,
@@ -620,6 +621,17 @@ test("lets the model execute Fluxer tools and then answer", async () => {
   const second = calls[1]?.messages;
   assert.ok(second?.some((entry) => entry.role === "assistant" && entry.tool_calls?.length === 1));
   assert.ok(second?.some((entry) => entry.role === "tool" && entry.tool_call_id === "call_1"));
+});
+
+test("trims old history to the token budget", async () => {
+  const { deps, memory, calls } = createDeps({ config: { historyMaxTokens: 20 } });
+  memory.appendTurn("c1", `[ada]: ${'old '.repeat(100)}`, `reply ${'old '.repeat(100)}`);
+  const { message } = createFakeMessage({ content: "new question" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls[0]?.messages.length, 2);
+  assert.equal(calls[0]?.messages[1]?.content, "[ada]: new question");
 });
 
 test("does not send stale capability denials from memory", async () => {
