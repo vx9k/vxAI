@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Logger } from "./logger.js";
@@ -428,7 +428,17 @@ export class ConversationMemory {
 
     await mkdir(dirname(path), { recursive: true });
     const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-    await writeFile(tmpPath, `${JSON.stringify(payload)}\n`, "utf8");
-    await rename(tmpPath, path);
+    try {
+      await writeFile(tmpPath, `${JSON.stringify(payload)}\n`, "utf8");
+      await rename(tmpPath, path);
+    } catch (error) {
+      // Never leave partial temp files behind when a write fails.
+      try {
+        await unlink(tmpPath);
+      } catch {
+        // the temp file may not exist or may already be renamed
+      }
+      throw error;
+    }
   }
 }

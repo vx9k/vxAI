@@ -1,8 +1,21 @@
 import {
+  APP_VISIBILITIES,
+  PROVIDER_SORTS,
   REASONING_EFFORTS,
   SERVER_TOOL_NAMES,
+  SERVICE_TIERS,
+  TRANSFORMS,
+  WEB_SEARCH_CONTEXT_SIZES,
+  WEB_SEARCH_ENGINES,
+  type AppVisibility,
+  type ProviderPreferences,
+  type ProviderSort,
   type ReasoningEffort,
   type ServerToolName,
+  type ServiceTier,
+  type Transform,
+  type WebSearchContextSize,
+  type WebSearchEngine,
 } from "./openrouter.js";
 import { INSULT_RESPONSE_MODES, type InsultResponseMode } from "./prompt.js";
 
@@ -39,6 +52,22 @@ export interface AppConfig {
   systemPrompt: string;
   reasoningEffort: ReasoningEffort | null;
   openrouterServerTools: Set<ServerToolName>;
+  /** Extra models tried in order when the primary model fails. */
+  openrouterModels: string[];
+  /** Provider routing preferences sent as the request `provider` object. */
+  openrouterProvider: ProviderPreferences | null;
+  openrouterServiceTier: ServiceTier | null;
+  openrouterTransforms: Transform[];
+  openrouterPromptCaching: boolean;
+  openrouterParallelToolCalls: boolean;
+  openrouterCategories: string[];
+  openrouterAppVisibility: AppVisibility | null;
+  openrouterValidateModel: boolean;
+  openrouterReasoningMaxTokens: number | null;
+  openrouterWebSearchEngine: WebSearchEngine | null;
+  openrouterWebSearchContextSize: WebSearchContextSize | null;
+  openrouterWebFetchMaxContentTokens: number | null;
+  openrouterDatetimeTimezone: string | null;
   openrouterWebSearchMaxResults: number;
   openrouterWebSearchMaxUses: number;
   openrouterMaxToolCalls: number;
@@ -84,6 +113,10 @@ export interface AppConfig {
   logLevel: LogLevel;
   botStatus: BotStatus;
   botActivity: string | null;
+  /** BCP 47 tag sent as Accept-Language for REST responses and errors. */
+  botLocale: string | null;
+  /** Maximum time an AI turn may occupy a channel before it is aborted. */
+  turnTimeoutMs: number;
   insultResponse: InsultResponseMode;
 }
 
@@ -157,6 +190,235 @@ function listValue(env: NodeJS.ProcessEnv, name: string): Set<string> {
   );
 }
 
+function arrayValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: string[] = [],
+): string[] {
+  const raw = env[name]?.trim();
+  if (raw === undefined) return [...fallback];
+  if (!raw || ["none", "off", "false"].includes(raw.toLowerCase())) return [];
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function optionalIntValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  min: number,
+  max: number,
+): number | null {
+  const raw = env[name]?.trim();
+  if (!raw) return null;
+  if (!/^[+-]?\d+$/.test(raw)) throw new Error(`${name} must be an integer`);
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${name} must be between ${min} and ${max}`);
+  }
+  return parsed;
+}
+
+function enumValue<T extends string>(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  values: readonly T[],
+  fallback: T | null,
+): T | null {
+  const raw = env[name]?.trim().toLowerCase();
+  if (!raw || ["none", "off"].includes(raw)) return fallback;
+  if (!(values as readonly string[]).includes(raw)) {
+    throw new Error(`${name} must be one of: ${values.join(", ")}, or none`);
+  }
+  return raw as T;
+}
+
+function modelsValue(env: NodeJS.ProcessEnv): string[] {
+  const models = arrayValue(env, "OPENROUTER_MODEL_FALLBACKS");
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const model of models) {
+    if (seen.has(model)) continue;
+    seen.add(model);
+    result.push(model);
+    if (result.length >= 9) break;
+  }
+  return result;
+}
+
+function transformsValue(env: NodeJS.ProcessEnv): Transform[] {
+  const values = arrayValue(env, "OPENROUTER_TRANSFORMS").map((entry) => entry.toLowerCase());
+  for (const value of values) {
+    if (!(TRANSFORMS as readonly string[]).includes(value)) {
+      throw new Error(`OPENROUTER_TRANSFORMS must contain only: ${TRANSFORMS.join(", ")}, or none`);
+    }
+  }
+  return values as Transform[];
+}
+
+function stringArrayField(value: unknown, name: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !entry.trim())) {
+    throw new Error(`${name} must be an array of non-empty strings`);
+  }
+  return value.map((entry) => (entry as string).trim());
+}
+
+function booleanField(value: unknown, name: string): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") throw new Error(`${name} must be a boolean`);
+  return value;
+}
+
+function numberField(value: unknown, name: string): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} must be a non-negative number`);
+  }
+  return value;
+}
+
+function percentileField(
+  value: unknown,
+  name: string,
+): number | { p50?: number; p75?: number; p90?: number; p99?: number } | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number") return numberField(value, name);
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${name} must be a number or an object with p50/p75/p90/p99`);
+  }
+  const record = value as Record<string, unknown>;
+  const result: { p50?: number; p75?: number; p90?: number; p99?: number } = {};
+  for (const key of ["p50", "p75", "p90", "p99"] as const) {
+    const entry = numberField(record[key], `${name}.${key}`);
+    if (entry !== undefined) result[key] = entry;
+  }
+  if (Object.keys(result).length === 0) {
+    throw new Error(`${name} must contain at least one of p50/p75/p90/p99`);
+  }
+  return result;
+}
+
+function providerValue(env: NodeJS.ProcessEnv): ProviderPreferences | null {
+  const raw = env.OPENROUTER_PROVIDER_JSON?.trim();
+  if (!raw) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("OPENROUTER_PROVIDER_JSON must be valid JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("OPENROUTER_PROVIDER_JSON must be a JSON object");
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const allowed = new Set([
+    "order",
+    "only",
+    "ignore",
+    "allow_fallbacks",
+    "require_parameters",
+    "data_collection",
+    "zdr",
+    "sort",
+    "quantizations",
+    "max_price",
+    "preferred_min_throughput",
+    "preferred_max_latency",
+  ]);
+  for (const key of Object.keys(record)) {
+    if (!allowed.has(key)) {
+      throw new Error(`OPENROUTER_PROVIDER_JSON has unknown key "${key}"`);
+    }
+  }
+
+  const dataCollection = record.data_collection;
+  if (dataCollection !== undefined && dataCollection !== "allow" && dataCollection !== "deny") {
+    throw new Error("OPENROUTER_PROVIDER_JSON data_collection must be allow or deny");
+  }
+
+  let sort: ProviderPreferences["sort"];
+  if (record.sort !== undefined && record.sort !== null) {
+    if (typeof record.sort === "string") {
+      if (!(PROVIDER_SORTS as readonly string[]).includes(record.sort)) {
+        throw new Error(`OPENROUTER_PROVIDER_JSON sort must be one of: ${PROVIDER_SORTS.join(", ")}`);
+      }
+      sort = record.sort as ProviderSort;
+    } else if (record.sort && typeof record.sort === "object" && !Array.isArray(record.sort)) {
+      const sortRecord = record.sort as Record<string, unknown>;
+      if (typeof sortRecord.by !== "string" || !(PROVIDER_SORTS as readonly string[]).includes(sortRecord.by)) {
+        throw new Error(`OPENROUTER_PROVIDER_JSON sort.by must be one of: ${PROVIDER_SORTS.join(", ")}`);
+      }
+      if (
+        sortRecord.partition !== undefined &&
+        sortRecord.partition !== "model" &&
+        sortRecord.partition !== "none"
+      ) {
+        throw new Error("OPENROUTER_PROVIDER_JSON sort.partition must be model or none");
+      }
+      sort = {
+        by: sortRecord.by as ProviderSort,
+        ...(sortRecord.partition ? { partition: sortRecord.partition as "model" | "none" } : {}),
+      };
+    } else {
+      throw new Error("OPENROUTER_PROVIDER_JSON sort must be a string or an object");
+    }
+  }
+
+  let maxPrice: ProviderPreferences["maxPrice"];
+  if (record.max_price !== undefined && record.max_price !== null) {
+    if (typeof record.max_price !== "object" || Array.isArray(record.max_price)) {
+      throw new Error("OPENROUTER_PROVIDER_JSON max_price must be an object");
+    }
+    const priceRecord = record.max_price as Record<string, unknown>;
+    maxPrice = {};
+    for (const key of ["prompt", "completion", "request", "image"] as const) {
+      const entry = numberField(priceRecord[key], `max_price.${key}`);
+      if (entry !== undefined) maxPrice[key] = entry;
+    }
+  }
+
+  const order = stringArrayField(record.order, "order");
+  const only = stringArrayField(record.only, "only");
+  const ignore = stringArrayField(record.ignore, "ignore");
+  const quantizations = stringArrayField(record.quantizations, "quantizations");
+  const allowFallbacks = booleanField(record.allow_fallbacks, "allow_fallbacks");
+  const requireParameters = booleanField(record.require_parameters, "require_parameters");
+  const zdr = booleanField(record.zdr, "zdr");
+  const preferredMinThroughput = percentileField(
+    record.preferred_min_throughput,
+    "preferred_min_throughput",
+  );
+  const preferredMaxLatency = percentileField(record.preferred_max_latency, "preferred_max_latency");
+
+  return {
+    ...(order && order.length > 0 ? { order } : {}),
+    ...(only && only.length > 0 ? { only } : {}),
+    ...(ignore && ignore.length > 0 ? { ignore } : {}),
+    ...(allowFallbacks !== undefined ? { allowFallbacks } : {}),
+    ...(requireParameters !== undefined ? { requireParameters } : {}),
+    ...(dataCollection ? { dataCollection: dataCollection as "allow" | "deny" } : {}),
+    ...(zdr !== undefined ? { zdr } : {}),
+    ...(sort ? { sort } : {}),
+    ...(quantizations && quantizations.length > 0 ? { quantizations } : {}),
+    ...(maxPrice && Object.keys(maxPrice).length > 0 ? { maxPrice } : {}),
+    ...(preferredMinThroughput !== undefined ? { preferredMinThroughput } : {}),
+    ...(preferredMaxLatency !== undefined ? { preferredMaxLatency } : {}),
+  };
+}
+
+function timezoneValue(env: NodeJS.ProcessEnv): string | null {
+  const raw = env.OPENROUTER_DATETIME_TIMEZONE?.trim();
+  if (!raw) return null;
+  if (!/^[A-Za-z_+-]+(?:\/[A-Za-z0-9_+-]+)*$/.test(raw)) {
+    throw new Error("OPENROUTER_DATETIME_TIMEZONE must be an IANA timezone such as Europe/London");
+  }
+  return raw;
+}
+
 function serverToolsValue(env: NodeJS.ProcessEnv): Set<ServerToolName> {
   const raw = env.OPENROUTER_SERVER_TOOLS?.trim();
   if (raw === undefined) return new Set<ServerToolName>(["web_search", "datetime"]);
@@ -204,6 +466,15 @@ function botStatusValue(env: NodeJS.ProcessEnv): BotStatus {
   throw new Error("BOT_STATUS must be one of: online, idle, dnd, invisible");
 }
 
+function localeValue(env: NodeJS.ProcessEnv): string | null {
+  const raw = env.BOT_LOCALE?.trim();
+  if (!raw) return null;
+  if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(raw)) {
+    throw new Error("BOT_LOCALE must be a BCP 47 language tag such as en-US");
+  }
+  return raw;
+}
+
 function logLevelValue(env: NodeJS.ProcessEnv, fallback: LogLevel): LogLevel {
   const raw = env.LOG_LEVEL?.trim().toLowerCase();
   if (!raw) return fallback;
@@ -234,6 +505,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     systemPrompt: optional(env, "SYSTEM_PROMPT") ?? DEFAULT_SYSTEM_PROMPT,
     reasoningEffort: reasoningEffortValue(env),
     openrouterServerTools: serverToolsValue(env),
+    openrouterModels: modelsValue(env),
+    openrouterProvider: providerValue(env),
+    openrouterServiceTier: enumValue(env, "OPENROUTER_SERVICE_TIER", SERVICE_TIERS, null),
+    openrouterTransforms: transformsValue(env),
+    openrouterPromptCaching: boolValue(env, "OPENROUTER_PROMPT_CACHING", false),
+    openrouterParallelToolCalls: boolValue(env, "OPENROUTER_PARALLEL_TOOL_CALLS", false),
+    openrouterCategories: arrayValue(env, "OPENROUTER_APP_CATEGORIES", ["general-chat"]),
+    openrouterAppVisibility: enumValue(env, "OPENROUTER_APP_VISIBILITY", APP_VISIBILITIES, null),
+    openrouterValidateModel: boolValue(env, "OPENROUTER_VALIDATE_MODEL", true),
+    openrouterReasoningMaxTokens: optionalIntValue(env, "OPENROUTER_REASONING_MAX_TOKENS", 1, 32_768),
+    openrouterWebSearchEngine: enumValue(env, "OPENROUTER_WEB_SEARCH_ENGINE", WEB_SEARCH_ENGINES, null),
+    openrouterWebSearchContextSize: enumValue(
+      env,
+      "OPENROUTER_WEB_SEARCH_CONTEXT_SIZE",
+      WEB_SEARCH_CONTEXT_SIZES,
+      null,
+    ),
+    openrouterWebFetchMaxContentTokens: optionalIntValue(
+      env,
+      "OPENROUTER_WEB_FETCH_MAX_CONTENT_TOKENS",
+      1,
+      1_000_000,
+    ),
+    openrouterDatetimeTimezone: timezoneValue(env),
     openrouterWebSearchMaxResults: intValue(env, "OPENROUTER_WEB_SEARCH_MAX_RESULTS", 5, 1, 25),
     openrouterWebSearchMaxUses: intValue(env, "OPENROUTER_WEB_SEARCH_MAX_USES", 2, 1, 10),
     openrouterMaxToolCalls: intValue(env, "OPENROUTER_MAX_TOOL_CALLS", 3, 1, 30),
@@ -279,6 +574,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     logLevel: logLevelValue(env, "info"),
     botStatus: botStatusValue(env),
     botActivity: optional(env, "BOT_ACTIVITY"),
+    botLocale: localeValue(env),
+    turnTimeoutMs: intValue(env, "TURN_TIMEOUT_MS", 180_000, 5_000, 600_000),
     insultResponse: insultResponseValue(env),
   };
 }

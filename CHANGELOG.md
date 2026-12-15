@@ -2,6 +2,71 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.18.0] — 2026-12-15
+
+### Added
+
+- Model fallbacks (`OPENROUTER_MODEL_FALLBACKS`), provider routing JSON (`OPENROUTER_PROVIDER_JSON`), service tiers and `middle-out` context compression.
+- Prompt caching option (`OPENROUTER_PROMPT_CACHING`) with channel `session_id` sticky routing.
+- Usage and cost accounting: cached/write tokens, reasoning tokens, total cost, upstream costs and generation id.
+- Extended server-tool options: search engine, context size, character and domain filters, web-fetch content cap and datetime timezone.
+- Startup model validation (`OPENROUTER_VALIDATE_MODEL`) with context-budget warnings and a fast failure for unknown slugs.
+- App attribution categories and hidden visibility headers.
+- `OPENROUTER_REASONING_MAX_TOKENS` and deterministic `OPENROUTER_PARALLEL_TOOL_CALLS` (default `false`).
+- `docs/OPENROUTER-COVERAGE.md` documents adopted and skipped OpenRouter features.
+
+### Changed
+
+- OpenRouter error bodies now carry `error.type`, `limit_source` and `Retry-After`; 402 in-flight-budget responses retry when told to.
+- Retry waits resolve immediately when a channel turn is aborted.
+- Empty responses now distinguish reasoning-budget exhaustion and content-filter blocks; `refusal` text is returned as a normal reply.
+- Key validation logs monthly spend and remaining free-model requests.
+
+## [0.17.0] — 2026-12-15
+
+### Added
+
+- `!server` / `!serverinfo` and `!channel` / `!channelinfo` for public guild and channel metadata.
+- `!pins` lists recently pinned messages.
+- `!thread rename <name>`, `!thread close` and `!thread open` manage the current thread.
+- Model tools: `server_info`, `channel_info`, `list_pins` and `manage_thread`.
+- `formatDate` shared by profiles, servers, channels and pinned messages.
+
+### Changed
+
+- `!thread` now accepts management subcommands while keeping `!thread [name]` for creation.
+- Thread archive/open actions keep the bounded active-thread set in sync.
+- The current-capabilities prompt mentions the expanded action tools.
+
+### Notes
+
+- Fluxer's unfurl route is user-only (bot tokens get 403), so link previews remain model-side via `web_fetch`.
+- Guild member search requires moderation permissions and is intentionally not used.
+
+## [0.16.0] — 2026-12-15
+
+### Added
+
+- `!whois` / `!profile` and a `user_info` model tool for public Fluxer profiles (join date, roles, bio, pronouns).
+- `BOT_LOCALE` for REST `Accept-Language` negotiation.
+- Vision input now asks the Fluxer Media Proxy to resize `/attachments/` and `/external/` images to 1024px, reducing tokens and upload size.
+- Gateway shard disconnect/reconnect/error and required-sharding events are logged.
+- Relay-safe error classification (`src/fluxer-errors.ts`) for permission, not-found, rate-limit, auth, server and network failures.
+
+### Changed
+
+- Message ids are deduplicated with a bounded set, so replayed dispatches after a resume cannot be answered twice.
+- AI turns are serialized per channel with `TURN_TIMEOUT_MS` (default 180s) and an AbortSignal into OpenRouter.
+- Typing indicators refresh every 8 seconds during long turns instead of expiring silently.
+- Reply sends fall back to text-only when an attachment upload is rejected.
+- Thread tracking is capped, archived/deleted threads stop being answered, and `!stop` archives the current thread.
+- SDK message caching is disabled because conversation history lives in `ConversationMemory`.
+- Memory persistence cleans up temp files when a write fails.
+
+### Fixed
+
+- Command failures now report permission/rate-limit/not-found problems without echoing raw Fluxer errors.
+
 ## [0.15.0] — 2026-12-15
 
 ### Added

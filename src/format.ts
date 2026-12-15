@@ -14,3 +14,9 @@ export function formatUptime(milliseconds: number | null): string {
   const days = Math.floor(hours / 24);
   return `${days}d ${hours % 24}h`;
 }
+
+/** Stable calendar date for profiles, servers and pinned messages. */
+export function formatDate(value: Date | null | undefined): string {
+  if (!value || Number.isNaN(value.getTime())) return "unknown";
+  return value.toISOString().slice(0, 10);
+}

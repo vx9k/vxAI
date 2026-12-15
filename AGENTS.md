@@ -13,6 +13,7 @@ Key docs:
 - OpenRouter Chat Completions reference: https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion
 - OpenRouter reasoning tokens: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
 - OpenRouter server tools (web search/datetime/web fetch): https://openrouter.ai/docs/guides/features/server-tools
+- OpenRouter provider routing, fallbacks, prompt caching and usage docs: see `docs/OPENROUTER-COVERAGE.md`
 - OpenRouter models: https://openrouter.ai/models
 - Default model: `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`
 
@@ -46,7 +47,14 @@ src/
   memory.ts       per-channel history, trimming, TTL, JSON persistence
   triggers.ts     trigger/command parsing, mention stripping, chunking
   rate-limit.ts   sliding-window per-user limiter
-  keyed-queue.ts  per-channel serialisation of AI turns
+  keyed-queue.ts  per-channel serialisation of AI turns (with timeouts)
+  dedupe.ts       bounded recently-seen message ids
+  typing.ts       typing-indicator refresh loop
+  reply.ts        mention-safe reply chunks with attachment fallback
+  fluxer-errors.ts Fluxer/REST failure classification and safe replies
+  threads.ts      bounded active-thread tracking
+  profiles.ts     public profile formatting
+  space.ts        guild/channel and pinned-message formatting
   logger.ts       minimal levelled logger
 test/             one test file per module (strict TypeScript)
 ```
@@ -54,6 +62,9 @@ test/             one test file per module (strict TypeScript)
 ## Conventions
 
 - Keep runtime dependencies minimal. `@fluxerjs/core` is currently the only runtime dependency; OpenRouter is called with native `fetch`.
+- The OpenRouter request layer supports model fallbacks, provider routing JSON, service tiers, `middle-out`, prompt caching, extended server-tool options, usage/cost parsing and typed errors. Keep `docs/OPENROUTER-COVERAGE.md` in sync when changing request fields. Never log the API key, Authorization header or full prompt; debug logs may include token counts, cost, model and generation id.
+- `OpenRouterClient` must stay dependency-injected (`fetchImpl`, `sleep`) and hermetic in tests. Retry only 408/409/425/429/5xx and 402 in-flight-budget responses with `Retry-After`; never retry 400/401/403 or ordinary 402.
+- Reliability invariants: dedupe message ids (`src/dedupe.ts`), bound AI turns with `TURN_TIMEOUT_MS` and an AbortSignal, refresh typing during long turns, keep SDK message caching off, bound thread tracking, and never echo raw Fluxer errors in chat (`failureReply` in `src/fluxer-errors.ts`). The full Fluxer API status map lives in `docs/FLUXER-COVERAGE.md`.
 - Name triggers use `isNameAddress` in `src/triggers.ts`: conservative vocatives only (bare name, greeting, start+punct, name+question/second-person). `BOT_NAME` and `RESPOND_TO_NAME` control it. Do not broaden this to any substring mention; it causes accidental replies.
 - Conversation windows are keyed by channel+user (or webhook+username for bridges) in `conversationWindows`, set after a trigger, refreshed by follow-ups, and bounded by `CONVERSATION_WINDOW_MS` and `CONVERSATION_MAX_FOLLOWUPS`. Keep them per-user and per-channel; do not turn them into channel-wide auto-reply mode.
 - `!stop` / `!bye` / `!enough` and clear stop phrases mute the channel until a new direct trigger. Natural stop phrases end silently; commands acknowledge once.
@@ -78,11 +89,11 @@ test/             one test file per module (strict TypeScript)
 
 - Startup/config errors may name an environment variable but must never print its value.
 - Never include API keys, tokens, or raw Authorization headers in logs, errors, or bot replies.
-- `verifyOpenRouterKey` checks `GET /key` before Fluxer connects (disable with `OPENROUTER_VALIDATE_KEY=false`). Keep `GET /key` error handling actionable and keep the key out of messages.
+- `verifyOpenRouterKey` checks `GET /key` before Fluxer connects (disable with `OPENROUTER_VALIDATE_KEY=false`). `verifyOpenRouterModel` checks the primary slug and context budget when `OPENROUTER_VALIDATE_MODEL=true`; a 404 is a startup error, a network failure only warns. Keep key/model error handling actionable and keep secrets out of messages.
 - Do not add commands or features that execute arbitrary code or shell commands from chat input.
 - Insult responses are configurable (`INSULT_RESPONSE=off|sassy|profane`) via `composeSystemPrompt`. Hard limits: no slurs, hate speech, threats, sexual harassment or attacks on protected traits; never repeat a slur; only respond when insulted first and stop after one line.
-- Fluxer API commands live in `handleCommand` (`!info`, `!thread`, `!pin`, `!unpin`, `!react`, `!search`) and are described by `COMMAND_HELP`, which also generates help text. Keep moderation out of scope. Threads started with `!thread` are tracked in `activeThreads` and answer every message. Commands must report permission/API failures rather than crash.
-- The model can call client-side tools (`src/tools.ts`: react, pin, unpin, search, start thread) through the OpenRouter tool loop in `handleMessage`. Local tool steps are capped; tool failures are returned to the model instead of thrown. Server tools and local tools share the `tools` array.
+- Fluxer API commands live in `handleCommand` (`!info`, `!server`, `!channel`, `!pins`, `!thread`, `!pin`, `!unpin`, `!react`, `!search`, `!whois`) and are described by `COMMAND_HELP`, which also generates help text. Keep moderation out of scope. Threads started with `!thread` are tracked in `activeThreads` and answer every message; `!thread rename|close|open` and the `manage_thread` tool keep that set in sync. Commands must report permission/API failures rather than crash.
+- The model can call client-side tools (`src/tools.ts`: react, pin, unpin, search, start thread, user info, server info, channel info, list pins, manage thread, remember fact) through the OpenRouter tool loop in `handleMessage`. Local tool steps are capped; tool failures are returned to the model instead of thrown. Server tools and local tools share the `tools` array.
 - Avoid unbounded memory growth: respect history/TTL/channel limits and rate limits.
 
 ## Making changes

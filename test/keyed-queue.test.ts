@@ -55,3 +55,40 @@ test("a failing task does not block later tasks for the same key", async () => {
   );
   assert.equal(await queue.run("c1", async () => "ok"), "ok");
 });
+
+test("rejects and aborts a task that exceeds its timeout", async () => {
+  const queue = new KeyedQueue();
+  let aborted = false;
+
+  await assert.rejects(
+    () =>
+      queue.runWithTimeout("c1", 10, async (signal) => {
+        signal.addEventListener("abort", () => {
+          aborted = true;
+        });
+        await tick(100);
+        return "late";
+      }),
+    /timed out/i,
+  );
+
+  assert.equal(aborted, true);
+});
+
+test("a timed-out task does not block later tasks for the same key", async () => {
+  const queue = new KeyedQueue();
+
+  await assert.rejects(() =>
+    queue.runWithTimeout("c1", 5, async () => {
+      await tick(50);
+    }),
+  );
+
+  assert.equal(await queue.runWithTimeout("c1", 100, async () => "ok"), "ok");
+});
+
+test("returns a result that finishes before the timeout", async () => {
+  const queue = new KeyedQueue();
+  const result = await queue.runWithTimeout("c1", 50, async () => "quick");
+  assert.equal(result, "quick");
+});

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Client, Message } from "@fluxerjs/core";
-import { handleMessage, type BotDeps } from "../src/bot.js";
+import { EventEmitter } from "node:events";
+import { Events, type Client, type Message } from "@fluxerjs/core";
+import { attachHandlers, handleMessage, type BotDeps } from "../src/bot.js";
 import type { AppConfig } from "../src/config.js";
 import type { ImageAttachment } from "../src/images.js";
+import { RecentIdSet } from "../src/dedupe.js";
 import { KeyedQueue } from "../src/keyed-queue.js";
 import { createLogger } from "../src/logger.js";
 import { ConversationMemory } from "../src/memory.js";
@@ -21,6 +23,7 @@ interface FakeMessageOptions {
   mentions?: Array<{ id: string; username?: string; globalName?: string | null }>;
   channelName?: string | null;
   guildName?: string | null;
+  guildData?: Record<string, unknown>;
   memberNick?: string | null;
   referencedAuthorId?: string | null;
   referencedMessage?: unknown;
@@ -37,6 +40,13 @@ interface FakeMessageOptions {
   }>;
   react?: (emoji: string) => Promise<void>;
   startThread?: (options: { name: string }) => Promise<unknown>;
+  channelOverrides?: Record<string, unknown>;
+}
+
+let messageIdCounter = 0;
+function nextMessageId(): string {
+  messageIdCounter += 1;
+  return `m${messageIdCounter}`;
 }
 
 function createFakeMessage(options: FakeMessageOptions = {}) {
@@ -76,7 +86,12 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
   let typingCount = 0;
 
   const channel = {
+    id: options.channelId ?? "c1",
     name: options.channelName ?? null,
+    createdAt: new Date("2024-01-01T00:00:00.000Z"),
+    isThread: () => false,
+    isDM: () => false,
+    isText: () => true,
     sendTyping: async () => {
       typingCount += 1;
     },
@@ -89,10 +104,11 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
       });
       return {};
     },
+    ...options.channelOverrides,
   };
 
   const message = {
-    id: options.id ?? "m1",
+    id: options.id ?? nextMessageId(),
     content: options.content ?? "hello",
     author: {
       id: options.authorId ?? "u1",
@@ -101,7 +117,18 @@ function createFakeMessage(options: FakeMessageOptions = {}) {
       globalName: null,
     },
     guildId: options.guildId === undefined ? null : options.guildId,
-    guild: options.guildId ? { name: options.guildName ?? null } : null,
+    guild: options.guildId
+      ? {
+          id: options.guildId,
+          name: options.guildName ?? null,
+          createdAt: new Date("2024-01-01T00:00:00.000Z"),
+          memberCount: null,
+          onlineCount: null,
+          features: [],
+          vanityURLCode: null,
+          ...options.guildData,
+        }
+      : null,
     member: options.memberNick === undefined ? null : { nick: options.memberNick },
     channelId: options.channelId ?? "c1",
     mentions: options.mentions ?? [],
@@ -154,6 +181,7 @@ function createDeps(
     chat?: (request: ChatRequest) => Promise<ChatResult>;
     resolveImages?: BotDeps["resolveImages"];
     search?: (options: unknown) => Promise<unknown>;
+    profile?: (userId: string) => Promise<unknown>;
     now?: () => number;
     random?: () => number;
   } = {},
@@ -164,6 +192,20 @@ function createDeps(
     openrouterApiKey: "key",
     validateOpenRouterKey: true,
     openrouterServerTools: new Set(["web_search", "datetime"]),
+    openrouterModels: [],
+    openrouterProvider: null,
+    openrouterServiceTier: null,
+    openrouterTransforms: [],
+    openrouterPromptCaching: false,
+    openrouterParallelToolCalls: false,
+    openrouterCategories: ["general-chat"],
+    openrouterAppVisibility: null,
+    openrouterValidateModel: false,
+    openrouterReasoningMaxTokens: null,
+    openrouterWebSearchEngine: null,
+    openrouterWebSearchContextSize: null,
+    openrouterWebFetchMaxContentTokens: null,
+    openrouterDatetimeTimezone: null,
     openrouterWebSearchMaxResults: 5,
     openrouterWebSearchMaxUses: 2,
     openrouterMaxToolCalls: 3,
@@ -215,6 +257,8 @@ function createDeps(
     logLevel: "silent",
     botStatus: "online",
     botActivity: null,
+    botLocale: null,
+    turnTimeoutMs: 180_000,
     insultResponse: "off",
     ...overrides.config,
   };
@@ -240,6 +284,23 @@ function createDeps(
         ? overrides.search(options)
         : { messages: [], total: 0, hitsPerPage: 3, page: 0 };
     },
+    users: {
+      fetchWithProfile: async (userId: string) =>
+        overrides.profile
+          ? overrides.profile(userId)
+          : {
+              user: {
+                id: userId,
+                username: "ada",
+                globalName: null,
+                bot: false,
+                createdAt: new Date("2025-01-02T00:00:00.000Z"),
+              },
+              member: null,
+              serverProfile: null,
+              globalProfile: null,
+            },
+    },
   } as unknown as Client;
 
   const deps: BotDeps = {
@@ -254,6 +315,7 @@ function createDeps(
     conversationWindows: new Map(),
     mutedChannels: new Set(),
     proactiveCooldowns: new Map(),
+    seenMessages: new RecentIdSet(),
     now: overrides.now ?? (() => Date.now()),
     random: overrides.random ?? (() => 0.5),
     resolveImages:
@@ -1291,4 +1353,252 @@ test("keeps every speaker's turns in a respond-to-all channel", async () => {
 
   const contents = (calls[0]?.messages ?? []).map((entry) => String(entry.content));
   assert.ok(contents.some((content) => content.includes("pizza")));
+});
+
+test("answers a replayed message id only once", async () => {
+  const { deps, calls } = createDeps();
+  const first = createFakeMessage({ id: "replayed", content: "hello" });
+  const second = createFakeMessage({ id: "replayed", content: "hello again" });
+
+  await handleMessage(first.message, deps);
+  await handleMessage(second.message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.equal(second.sent.length, 0);
+});
+
+test("aborts a turn that exceeds the timeout and replies once", async () => {
+  const { deps, calls } = createDeps({
+    config: { turnTimeoutMs: 25 },
+    chat: () => new Promise<ChatResult>(() => undefined),
+  });
+  const { message, sent } = createFakeMessage({ content: "hello" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0]?.signal instanceof AbortSignal);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]?.content ?? "", /taking longer/);
+});
+
+test("!whois shows a mentioned person's public profile", async () => {
+  const { deps } = createDeps({
+    profile: async (userId) => ({
+      user: {
+        id: userId,
+        username: "grace",
+        globalName: "Grace",
+        bot: false,
+        createdAt: new Date("2025-03-04T00:00:00.000Z"),
+      },
+      member: {
+        displayName: "grace",
+        joinedAt: new Date("2025-04-05T00:00:00.000Z"),
+        roles: { cache: new Map([["r1", { name: "regulars" }]]) },
+      },
+      serverProfile: { userProfile: { bio: "writes compilers" } },
+      globalProfile: null,
+    }),
+  });
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "!whois",
+    mentions: [{ id: "u2", username: "grace" }],
+  });
+
+  await handleMessage(message, deps);
+
+  const reply = sent[0]?.content ?? "";
+  assert.match(reply, /grace/);
+  assert.match(reply, /roles: regulars/);
+  assert.match(reply, /bio: writes compilers/);
+});
+
+test("!whois reports failures without echoing the server message", async () => {
+  const { deps } = createDeps({
+    profile: async () => {
+      throw { statusCode: 403, message: "secret internal detail" };
+    },
+  });
+  const { message, sent } = createFakeMessage({ guildId: "g1", content: "!whois" });
+
+  await handleMessage(message, deps);
+
+  const reply = sent[0]?.content ?? "";
+  assert.match(reply, /permission/);
+  assert.ok(!reply.includes("secret internal detail"));
+});
+
+test("!thread tracks the new thread as a channel-wide conversation", async () => {
+  const { deps } = createDeps();
+  const { message } = createFakeMessage({ guildId: "g1", content: "!thread cat chat" });
+
+  await handleMessage(message, deps);
+
+  assert.equal(deps.activeThreads.has("t1"), true);
+});
+
+test("!stop untracks and archives a thread", async () => {
+  const archived: boolean[] = [];
+  const { deps } = createDeps();
+  deps.activeThreads.add("c1");
+  const { message } = createFakeMessage({
+    guildId: "g1",
+    content: "!stop",
+    channelOverrides: {
+      isThread: () => true,
+      setArchived: async (value: boolean) => {
+        archived.push(value);
+      },
+    },
+  });
+
+  await handleMessage(message, deps);
+
+  assert.deepEqual(archived, [true]);
+  assert.equal(deps.activeThreads.has("c1"), false);
+});
+
+test("archived and deleted threads stop being answered", () => {
+  const { deps } = createDeps();
+  const emitter = new EventEmitter();
+  deps.client = Object.assign(emitter, {
+    user: { id: "bot1", username: "vxAI", bot: true },
+    guilds: { size: 2 },
+  }) as unknown as Client;
+
+  attachHandlers(deps);
+  deps.activeThreads.add("t1");
+  emitter.emit(Events.ThreadUpdate, null, { id: "t1", archived: true });
+  assert.equal(deps.activeThreads.has("t1"), false);
+
+  deps.activeThreads.add("t2");
+  emitter.emit(Events.ThreadDelete, { id: "t2" });
+  assert.equal(deps.activeThreads.has("t2"), false);
+});
+
+test("!server shows public server metadata", async () => {
+  const { deps } = createDeps();
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "!server",
+    guildName: "cat server",
+    guildData: { memberCount: 120, onlineCount: 14, features: ["COMMUNITY"] },
+  });
+
+  await handleMessage(message, deps);
+
+  const reply = sent[0]?.content ?? "";
+  assert.match(reply, /cat server/);
+  assert.match(reply, /members: 120 \(14 online\)/);
+  assert.match(reply, /features: COMMUNITY/);
+});
+
+test("!server explains that direct messages have no server", async () => {
+  const { deps } = createDeps();
+  const { message, sent } = createFakeMessage({ content: "!server" });
+
+  await handleMessage(message, deps);
+
+  assert.match(sent[0]?.content ?? "", /direct message|no server|dm/i);
+});
+
+test("!channel shows the topic and slowmode", async () => {
+  const { deps } = createDeps();
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "!channel",
+    channelName: "general",
+    channelOverrides: { topic: "talk about cats", rateLimitPerUser: 5, parentId: "cat" },
+  });
+
+  await handleMessage(message, deps);
+
+  const reply = sent[0]?.content ?? "";
+  assert.match(reply, /#general/);
+  assert.match(reply, /topic: talk about cats/);
+  assert.match(reply, /slowmode: 5s/);
+});
+
+test("!pins lists pinned messages without mentioning anyone", async () => {
+  const { deps } = createDeps();
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "!pins",
+    channelOverrides: {
+      fetchPinnedMessagesPage: async () => ({
+        messages: [
+          {
+            content: "the cat picture thread",
+            author: { username: "ada", globalName: "Ada" },
+            createdAt: new Date("2025-01-02T00:00:00.000Z"),
+            attachments: new Map(),
+          },
+        ],
+        pinnedAt: [],
+        hasMore: false,
+      }),
+    },
+  });
+
+  await handleMessage(message, deps);
+
+  const reply = sent[0]?.content ?? "";
+  assert.match(reply, /pinned messages \(1\)/);
+  assert.match(reply, /\*\*Ada\*\* \(2025-01-02\): the cat picture thread/);
+  assert.deepEqual(sent[0]?.allowedMentions, { parse: [], repliedUser: false });
+});
+
+test("!thread close archives and untracks the current thread", async () => {
+  const archived: boolean[] = [];
+  const { deps } = createDeps();
+  deps.activeThreads.add("c1");
+  const { message } = createFakeMessage({
+    guildId: "g1",
+    content: "!thread close",
+    channelOverrides: {
+      isThread: () => true,
+      isText: () => false,
+      setArchived: async (value: boolean) => {
+        archived.push(value);
+      },
+    },
+  });
+
+  await handleMessage(message, deps);
+
+  assert.deepEqual(archived, [true]);
+  assert.equal(deps.activeThreads.has("c1"), false);
+});
+
+test("!thread rename edits the current thread", async () => {
+  const names: string[] = [];
+  const { deps } = createDeps();
+  deps.activeThreads.add("c1");
+  const { message, sent } = createFakeMessage({
+    guildId: "g1",
+    content: "!thread rename Cat Chat",
+    channelOverrides: {
+      isThread: () => true,
+      isText: () => false,
+      edit: async (options: { name?: string }) => {
+        names.push(options.name ?? "");
+      },
+    },
+  });
+
+  await handleMessage(message, deps);
+
+  assert.deepEqual(names, ["Cat Chat"]);
+  assert.match(sent[0]?.content ?? "", /renamed this thread to Cat Chat/);
+});
+
+test("thread management subcommands require an actual thread", async () => {
+  const { deps } = createDeps();
+  const { message, sent } = createFakeMessage({ guildId: "g1", content: "!thread close" });
+
+  await handleMessage(message, deps);
+
+  assert.match(sent[0]?.content ?? "", /not in a thread/i);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatUptime } from "../src/format.js";
+import { formatDate, formatUptime } from "../src/format.js";
 
 test("formats seconds", () => {
   assert.equal(formatUptime(0), "0s");
@@ -16,4 +16,10 @@ test("formats days and handles unknown values", () => {
   assert.equal(formatUptime(90_000_000), "1d 1h");
   assert.equal(formatUptime(null), "unknown");
   assert.equal(formatUptime(-1), "unknown");
+});
+
+test("formats stable calendar dates", () => {
+  assert.equal(formatDate(new Date("2025-01-02T03:04:05.000Z")), "2025-01-02");
+  assert.equal(formatDate(new Date("invalid")), "unknown");
+  assert.equal(formatDate(null), "unknown");
 });

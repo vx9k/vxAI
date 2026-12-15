@@ -105,10 +105,15 @@ History is persisted in `./data` on the host.
 | `!ping` | Check that the bot is alive |
 | `!model` | Show the current OpenRouter model |
 | `!info` | Embed with model, memory, servers, uptime and enabled tools |
+| `!server` (also `!serverinfo`) | Show this server's name, member count and creation date |
+| `!channel` (also `!channelinfo`) | Show this channel's type, topic and slowmode |
+| `!pins` | List recently pinned messages here |
 | `!thread [name]` | Start a thread from the command message; the bot answers every message there |
+| `!thread rename <name>` / `!thread close` / `!thread open` | Manage the current thread |
 | `!pin` / `!unpin` | Pin or unpin the message you replied to |
 | `!react <emoji>` | React to the message you replied to (or the command message) |
 | `!search <query>` (also `!recall`) | Search this channel through Fluxer's search API |
+| `!whois [@user]` (also `!profile`) | Show public profile info for a mentioned or replied-to person |
 | `!stop` (also `!bye`, `!enough`) | End the conversation and mute the channel until you ping again |
 
 The prefix is configurable with `BOT_PREFIX`. Commands are case-insensitive. Unknown `!commands` in DMs fall through to normal chat.
@@ -178,7 +183,11 @@ The model can call Fluxer actions through tools, so users can ask naturally inst
 - “pin that” / “unpin that” — acts on the message you replied to
 - “react with 🐱” — reacts to your message or the one you replied to
 - “search for what we said about cats” — returns matching snippets
+- “who is that?” / “what do you know about them?” — looks up a public Fluxer profile
+- “what server is this?” / “what channel is this?” — shows public server or channel details
+- “what's pinned here?” — lists pinned messages
 - “start a thread called cat chat” — creates a tracked thread, then keeps chatting there
+- “rename/close/reopen this thread” — manages the current thread
 
 The `!` commands remain as a manual fallback. The help text is generated from one command registry, so it stays in sync with the command list. The thinking effort shown in `!help` and `!info` comes from the active config, not a hardcoded “low”.
 
@@ -186,13 +195,26 @@ The `!` commands remain as a manual fallback. The help text is generated from on
 
 Beyond chat, vxAI uses the Fluxer API for:
 
-- **threads** — `!thread` starts a thread and makes it a dedicated conversation (all messages in that thread get answered)
-- **pins** — `!pin` / `!unpin` act on the message you replied to
+- **threads** — `!thread` starts a thread and makes it a dedicated conversation (all messages in that thread get answered); `!thread rename|close|open` manages it, as does the model's `manage_thread` tool
+- **pins** — `!pin` / `!unpin` act on the message you replied to, and `!pins` lists recent pins
+- **server and channel info** — `!server` and `!channel` show public guild/channel metadata
 - **reactions** — `!react <emoji>` reacts to the replied message or the command
 - **embeds** — `!info` renders a compact Fluxer embed
 - **search** — `!search <query>` uses Fluxer's message search scoped to the current channel; the model's `search_messages` tool does the same unless it explicitly asks to search the whole server
-- **presence** — configurable `BOT_STATUS` and `BOT_ACTIVITY`
+- **profiles** — `!whois` and the `user_info` tool use Fluxer's user + profile endpoint for join dates, roles and public bios
+- **media proxy** — vision input asks Fluxer to resize `/attachments/` and `/external/` images to 1024px before the model sees them
+- **presence** — configurable `BOT_STATUS`, `BOT_ACTIVITY` and `BOT_LOCALE`
 - **messages** — replies, mentions, typing indicators, attachments and message splitting
+
+See [`docs/FLUXER-COVERAGE.md`](docs/FLUXER-COVERAGE.md) for the full map of Fluxer APIs that are used, planned, or deliberately skipped.
+
+### Reliability
+
+- **At-most-once messages.** Replayed gateway dispatches are deduplicated with a bounded id set, so a resume or reconnect cannot make the bot answer twice.
+- **Bounded turns.** `TURN_TIMEOUT_MS` (default 180s) aborts a stuck model request and frees the channel; typing is refreshed while the turn runs.
+- **Safe sends.** Attachment upload failures fall back to a text reply, and Fluxer permission/rate-limit/not-found errors become short actionable messages instead of crashes.
+- **Bounded caches.** SDK message caching is off, thread tracking is capped, and memory keeps its own history/TTL/channel/fact limits.
+- **Crash containment.** Unhandled rejections are logged without taking the bot offline; shutdown disconnects and flushes memory.
 
 Moderation features are intentionally out of scope. Commands respect Fluxer permissions: if the bot cannot pin, start a thread, or react, it reports the failure instead of crashing.
 
@@ -229,6 +251,16 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `MAX_INPUT_IMAGES` | | `2` | Max image attachments sent to the model per message (`0` disables) |
 | `MAX_INPUT_IMAGE_BYTES` | | `10000000` | Max bytes per input image |
 | `OPENROUTER_REASONING_EFFORT` | | `low` | Thinking effort: `max`, `xhigh`, `high`, `medium`, `low`, `minimal`, `none`, or `off` to omit reasoning |
+| `OPENROUTER_REASONING_MAX_TOKENS` | | — | Optional reasoning token budget for models that support it |
+| `OPENROUTER_MODEL_FALLBACKS` | | — | Comma-separated models tried in order if the primary model fails (max 9) |
+| `OPENROUTER_PROVIDER_JSON` | | — | One-line JSON `provider` object: `order`, `only`, `ignore`, `allow_fallbacks`, `require_parameters`, `data_collection`, `zdr`, `sort`, `quantizations`, `max_price`, throughput/latency percentiles |
+| `OPENROUTER_SERVICE_TIER` | | — | `auto`, `default`, `flex`, `priority`, `fast`, `ultrafast`, or `scale` |
+| `OPENROUTER_TRANSFORMS` | | — | `middle-out` enables OpenRouter context compression |
+| `OPENROUTER_PROMPT_CACHING` | | `false` | Send `cache_control` breakpoints; `session_id` already provides sticky routing |
+| `OPENROUTER_PARALLEL_TOOL_CALLS` | | `false` | Let the model request several local tools at once |
+| `OPENROUTER_VALIDATE_MODEL` | | `true` | Check the primary model slug at startup (404 fails, network warns; custom gateways without `/model` should disable this) |
+| `OPENROUTER_APP_CATEGORIES` | | `general-chat` | Up to 2 attribution categories, comma-separated |
+| `OPENROUTER_APP_VISIBILITY` | | — | `hidden` keeps a newly attributed app out of public rankings |
 | `OPENROUTER_BASE_URL` | | `https://openrouter.ai/api/v1` | API base URL override |
 | `OPENROUTER_SITE_URL` | | — | `HTTP-Referer` attribution header |
 | `OPENROUTER_SITE_NAME` | | `vxAI` | `X-OpenRouter-Title` attribution header |
@@ -236,6 +268,10 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `OPENROUTER_SERVER_TOOLS` | | `web_search,datetime` | Comma-separated server tools: `web_search`, `datetime`, `web_fetch`; use `none` to disable |
 | `OPENROUTER_WEB_SEARCH_MAX_RESULTS` | | `5` | Max results per web search (`1`–`25`) |
 | `OPENROUTER_WEB_SEARCH_MAX_USES` | | `2` | Max searches per request (`1`–`10`) |
+| `OPENROUTER_WEB_SEARCH_ENGINE` | | — | `auto`, `native`, `exa`, `firecrawl`, `parallel`, or `perplexity` |
+| `OPENROUTER_WEB_SEARCH_CONTEXT_SIZE` | | — | `low`, `medium`, or `high` |
+| `OPENROUTER_WEB_FETCH_MAX_CONTENT_TOKENS` | | — | Truncate fetched page content to an approximate token budget |
+| `OPENROUTER_DATETIME_TIMEZONE` | | `UTC` | IANA timezone for the datetime server tool |
 | `OPENROUTER_MAX_TOOL_CALLS` | | `3` | Max server-tool steps per request (`1`–`30`) |
 | `OPENROUTER_MAX_TOKENS` | | `600` | Max completion tokens |
 | `OPENROUTER_TEMPERATURE` | | `0.9` | Sampling temperature (`0`–`2`) |
@@ -276,6 +312,8 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn`, `error`, or `silent` |
 | `BOT_STATUS` | | `online` | Presence: `online`, `idle`, `dnd`, or `invisible` |
 | `BOT_ACTIVITY` | | — | Optional activity text shown under the bot's name |
+| `BOT_LOCALE` | | — | Optional BCP 47 tag (for example `en-US`) sent as `Accept-Language` |
+| `TURN_TIMEOUT_MS` | | `180000` | Maximum time one AI turn may occupy a channel before it is aborted |
 | `INSULT_RESPONSE` | | `sassy` | When insulted first: `off`, `sassy` (dry comebacks), or `profane` (non-hateful profanity) |
 
 ### Customising the companion
@@ -292,11 +330,22 @@ To change how much DeepSeek thinks, set `OPENROUTER_REASONING_EFFORT` (`low` by 
 
 vxAI uses OpenRouter's [server tools](https://openrouter.ai/docs/guides/features/server-tools) through the standard `tools` array:
 
-- **`web_search`** (default) — the model can search the web when it needs current information, with configurable result/search caps. Search calls cost extra OpenRouter credits (for example, Exa auto search is about $0.007/request plus tokens).
-- **`datetime`** (default) — gives the model the current date and time. Free and local to OpenRouter.
-- **`web_fetch`** (opt-in) — lets the model fetch a URL when that would help. Add it to `OPENROUTER_SERVER_TOOLS` if you want it, especially when you want the bot to find direct image URLs from a page.
+- **`web_search`** (default) — the model can search the web when it needs current information, with configurable result/search caps, engine, context size and optional domain filters. Search calls cost extra OpenRouter credits (for example, Exa auto search is about $0.007/request plus tokens).
+- **`datetime`** (default) — gives the model the current date and time. Free and local to OpenRouter; set `OPENROUTER_DATETIME_TIMEZONE` for a non-UTC zone.
+- **`web_fetch`** (opt-in) — lets the model fetch a URL when that would help. Add it to `OPENROUTER_SERVER_TOOLS`; `OPENROUTER_WEB_FETCH_MAX_CONTENT_TOKENS` bounds the returned content.
 
-Set `OPENROUTER_SERVER_TOOLS=none` to turn server tools off entirely, and use `OPENROUTER_MAX_TOOL_CALLS` / `OPENROUTER_WEB_SEARCH_MAX_USES` to bound cost. Image generation is intentionally not enabled; vxAI only attaches images that already exist at direct URLs. Other OpenRouter features such as model fallbacks, provider routing and response healing can be added the same way if you need them.
+Set `OPENROUTER_SERVER_TOOLS=none` to turn server tools off entirely, and use `OPENROUTER_MAX_TOOL_CALLS` / `OPENROUTER_WEB_SEARCH_MAX_USES` to bound cost.
+
+Routing and cost controls:
+
+- **Fallbacks** — `OPENROUTER_MODEL_FALLBACKS` adds a `models` array after the primary model, so a provider outage or moderation refusal can fail over.
+- **Provider preferences** — `OPENROUTER_PROVIDER_JSON` maps directly to OpenRouter's `provider` object, including provider order/allowlists, `data_collection`, `zdr`, sorting and price/throughput/latency limits.
+- **Service tiers and transforms** — `OPENROUTER_SERVICE_TIER` and `OPENROUTER_TRANSFORMS=middle-out`.
+- **Prompt caching** — `OPENROUTER_PROMPT_CACHING=true` adds cache breakpoints; channel `session_id` already keeps sticky routing warm.
+- **Usage logging** — debug logs include token counts, cached/reasoning tokens, total cost and the OpenRouter generation id.
+- **Startup validation** — the key is checked with `GET /key`; `OPENROUTER_VALIDATE_MODEL=true` also checks the primary model slug, context length and price, and fails fast on a missing model.
+
+Image generation is intentionally not enabled; vxAI only attaches images that already exist at direct URLs. See [`docs/OPENROUTER-COVERAGE.md`](docs/OPENROUTER-COVERAGE.md) for the full audit of adopted and skipped OpenRouter features.
 
 ## Development
 
@@ -325,7 +374,14 @@ src/
   mentions.ts     resolves <@id> mentions to readable names
   triggers.ts     command/trigger parsing, message splitting
   rate-limit.ts   sliding-window per-user limiter
-  keyed-queue.ts  per-channel request serialisation
+  keyed-queue.ts  per-channel request serialisation with timeouts
+  dedupe.ts       bounded recently-seen message ids
+  typing.ts       typing-indicator refresh loop
+  reply.ts        mention-safe reply chunks + attachment fallback
+  fluxer-errors.ts Fluxer/REST failure classification
+  threads.ts      bounded active-thread tracking
+  profiles.ts     public profile formatting
+  space.ts        guild/channel and pinned-message formatting
   logger.ts       minimal levelled logger
 test/             strict TypeScript unit tests (node:test)
 ```
@@ -348,6 +404,7 @@ See [AGENTS.md](AGENTS.md) for contributor and AI-agent guidelines, [CONTRIBUTIN
 - Logs never include credentials; startup errors only print the variable name / safe message.
 - Bot replies disable mention parsing and reply pings to prevent mention abuse.
 - With `web_search` or `web_fetch` enabled, search queries and URLs go through OpenRouter to its search/fetch backends; disable with `OPENROUTER_SERVER_TOOLS=none` if that is not acceptable.
+- OpenRouter provider data policies can be tightened with `OPENROUTER_PROVIDER_JSON`, for example `{"data_collection":"deny","zdr":true}`. This may make some models unavailable; test before relying on it.
 - Image attachments from messages and replies are sent to OpenRouter as image URLs for vision/OCR. Use `MAX_INPUT_IMAGES=0` to disable image input. Images are not stored in `data/memory.json`.
 - Memory summaries and durable facts are sent to OpenRouter as context. Per-user facts are included in public channels when `USER_MEMORY_IN_GUILDS=true`; set it to `false` to keep them to DMs and bot-created threads. Treat `data/memory.json` as sensitive.
 - Outgoing images are only created for HTTPS URLs on public hosts. Direct images need a known image extension; page URLs are fetched with a 10s timeout and 2 MB HTML limit. vxAI downloads the image bytes, checks the actual content type and size, then uploads them to Fluxer instead of hotlinking the URL. Private, localhost, credentialed and non-image URLs are ignored.

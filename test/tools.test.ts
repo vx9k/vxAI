@@ -16,6 +16,14 @@ function fakeContext(overrides: { message?: Record<string, unknown>; client?: Re
     content: "hello",
     channelId: "c1",
     author: { id: "u1" },
+    channel: {
+      id: "c1",
+      name: "general",
+      createdAt: new Date("2024-06-07T00:00:00.000Z"),
+      isThread: () => false,
+      isDM: () => false,
+      isText: () => true,
+    },
     referencedMessage: null,
     react: async () => undefined,
     startThread: async () => ({ id: "t1", toString: () => "<#t1>", send: async () => undefined }),
@@ -23,6 +31,22 @@ function fakeContext(overrides: { message?: Record<string, unknown>; client?: Re
   };
   const client = {
     searchMessages: async () => ({ messages: [], total: 0 }),
+    users: {
+      fetchWithProfile: async (userId: string, options: unknown) => ({
+        userId,
+        options,
+        user: {
+          id: userId,
+          username: "ada",
+          globalName: null,
+          bot: false,
+          createdAt: new Date("2025-01-02T00:00:00.000Z"),
+        },
+        member: null,
+        serverProfile: null,
+        globalProfile: null,
+      }),
+    },
     ...overrides.client,
   };
   return {
@@ -47,6 +71,11 @@ test("exposes tool definitions for the Fluxer actions", () => {
     "unpin_message",
     "search_messages",
     "start_thread",
+    "user_info",
+    "server_info",
+    "channel_info",
+    "list_pins",
+    "manage_thread",
     "remember_fact",
   ]);
   for (const tool of TOOL_DEFINITIONS) {
@@ -128,6 +157,88 @@ test("unknown tools and malformed arguments are reported safely", async () => {
   );
 });
 
+test("user_info looks up the replied-to author by default", async () => {
+  const calls: Array<{ userId: string; options: unknown }> = [];
+  const { context } = fakeContext({
+    message: {
+      guildId: "g1",
+      author: { id: "u1" },
+      referencedMessage: { author: { id: "u2" } },
+    },
+    client: {
+      users: {
+        fetchWithProfile: async (userId: string, options: unknown) => {
+          calls.push({ userId, options });
+          return {
+            user: {
+              id: userId,
+              username: "grace",
+              globalName: "Grace",
+              bot: false,
+              createdAt: new Date("2025-01-02T00:00:00.000Z"),
+            },
+            member: null,
+            serverProfile: null,
+            globalProfile: null,
+          };
+        },
+      },
+    },
+  });
+
+  const result = await executeToolCall(toolCall("user_info", {}), context);
+
+  assert.equal(calls[0]?.userId, "u2");
+  assert.deepEqual(calls[0]?.options, { guildId: "g1" });
+  assert.match(result, /grace/i);
+});
+
+test("user_info accepts an explicit id and defaults to the speaker", async () => {
+  const ids: string[] = [];
+  const { context } = fakeContext({
+    client: {
+      users: {
+        fetchWithProfile: async (userId: string) => {
+          ids.push(userId);
+          return {
+            user: {
+              id: userId,
+              username: userId,
+              globalName: null,
+              bot: false,
+              createdAt: new Date("2025-01-02T00:00:00.000Z"),
+            },
+            member: null,
+            serverProfile: null,
+            globalProfile: null,
+          };
+        },
+      },
+    },
+  });
+
+  await executeToolCall(toolCall("user_info", { user_id: "u9" }), context);
+  await executeToolCall(toolCall("user_info", {}), context);
+
+  assert.deepEqual(ids, ["u9", "u1"]);
+});
+
+test("user_info turns API failures into a safe tool result", async () => {
+  const { context } = fakeContext({
+    client: {
+      users: {
+        fetchWithProfile: async () => {
+          throw { statusCode: 403, message: "secret token detail" };
+        },
+      },
+    },
+  });
+
+  const result = await executeToolCall(toolCall("user_info", {}), context);
+  assert.match(result, /permission/i);
+  assert.ok(!result.includes("secret token detail"));
+});
+
 function searchContext(
   calls: unknown[],
   message: Record<string, unknown> = {},
@@ -184,4 +295,134 @@ test("all_channels cannot widen a direct message beyond its channel", async () =
     sortOrder: "desc",
     channelIds: ["c1"],
   });
+});
+
+test("server_info describes the guild without private details", async () => {
+  const { context } = fakeContext({
+    message: {
+      guildId: "g1",
+      guild: {
+        id: "g1",
+        name: "cat server",
+        createdAt: new Date("2024-05-06T00:00:00.000Z"),
+        memberCount: 120,
+        onlineCount: 14,
+        features: ["COMMUNITY"],
+        vanityURLCode: null,
+      },
+    },
+  });
+
+  const result = await executeToolCall(toolCall("server_info", {}), context);
+  assert.match(result, /cat server/);
+  assert.match(result, /members: 120 \(14 online\)/);
+  assert.doesNotMatch(result, /owner/i);
+});
+
+test("server_info reports direct messages instead of inventing a guild", async () => {
+  const { context } = fakeContext();
+  const result = await executeToolCall(toolCall("server_info", {}), context);
+  assert.match(result, /direct message|no server/i);
+});
+
+test("channel_info describes a text channel", async () => {
+  const { context } = fakeContext({
+    message: {
+      channel: {
+        id: "c1",
+        name: "general",
+        createdAt: new Date("2024-06-07T00:00:00.000Z"),
+        topic: "talk about cats",
+        rateLimitPerUser: 5,
+        parentId: "cat",
+        isThread: () => false,
+        isDM: () => false,
+        isText: () => true,
+      },
+    },
+  });
+
+  const result = await executeToolCall(toolCall("channel_info", {}), context);
+  assert.match(result, /#general/);
+  assert.match(result, /topic: talk about cats/);
+  assert.match(result, /slowmode: 5s/);
+});
+
+test("list_pins formats pinned messages", async () => {
+  const { context } = fakeContext({
+    message: {
+      channel: {
+        id: "c1",
+        name: "general",
+        isThread: () => false,
+        isDM: () => false,
+        isText: () => true,
+        fetchPinnedMessagesPage: async () => ({
+          messages: [
+            {
+              content: "the cat picture thread",
+              author: { username: "ada", globalName: "Ada" },
+              createdAt: new Date("2025-01-02T00:00:00.000Z"),
+              attachments: new Map(),
+            },
+          ],
+          pinnedAt: [],
+          hasMore: false,
+        }),
+      },
+    },
+  });
+
+  const result = await executeToolCall(toolCall("list_pins", {}), context);
+  assert.match(result, /pinned messages \(1\)/);
+  assert.match(result, /the cat picture thread/);
+});
+
+test("manage_thread renames, closes and reopens the current thread", async () => {
+  const events: string[] = [];
+  const { context, activeThreads } = fakeContext({
+    message: {
+      channel: {
+        id: "t1",
+        isThread: () => true,
+        edit: async (options: { name?: string }) => {
+          events.push("rename:" + (options.name ?? ""));
+        },
+        setArchived: async (archived: boolean) => {
+          events.push("archived:" + String(archived));
+        },
+      },
+    },
+  });
+  activeThreads.add("t1");
+
+  assert.match(
+    await executeToolCall(toolCall("manage_thread", { action: "rename", name: "cat chat" }), context),
+    /renamed/i,
+  );
+  assert.match(
+    await executeToolCall(toolCall("manage_thread", { action: "close" }), context),
+    /archived/i,
+  );
+  assert.equal(activeThreads.has("t1"), false);
+
+  assert.match(
+    await executeToolCall(toolCall("manage_thread", { action: "open" }), context),
+    /reopened/i,
+  );
+  assert.equal(activeThreads.has("t1"), true);
+  assert.deepEqual(events, ["rename:cat chat", "archived:true", "archived:false"]);
+});
+
+test("manage_thread refuses non-thread channels and invalid actions", async () => {
+  const { context } = fakeContext();
+  assert.match(await executeToolCall(toolCall("manage_thread", { action: "close" }), context), /not a thread/i);
+
+  const { context: threadContext } = fakeContext({
+    message: { channel: { id: "t1", isThread: () => true } },
+  });
+  assert.match(
+    await executeToolCall(toolCall("manage_thread", { action: "explode" }), threadContext),
+    /rename, close or open/i,
+  );
 });

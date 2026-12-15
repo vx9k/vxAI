@@ -30,6 +30,35 @@ function isHttpsUrl(raw: string): boolean {
   }
 }
 
+/** Fluxer Media Proxy can resize stored attachments and signed external media. */
+const VISION_MAX_EDGE = 1024;
+
+/**
+ * Ask the Fluxer Media Proxy for a smaller image before sending it to a vision
+ * model. Only paths the media proxy serves are touched; signed third-party
+ * URLs are left alone because adding a query parameter can break them.
+ */
+export function withVisionTransform(raw: string, maxEdge = VISION_MAX_EDGE): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return raw;
+  }
+
+  if (url.protocol !== "https:") return raw;
+  const servedByMediaProxy =
+    url.pathname.startsWith("/attachments/") || url.pathname.startsWith("/external/");
+  if (!servedByMediaProxy) return raw;
+  if (url.searchParams.has("width") || url.searchParams.has("height") || url.searchParams.has("size")) {
+    return raw;
+  }
+
+  const edge = Math.max(1, Math.min(16_384, Math.floor(maxEdge)));
+  url.searchParams.set("width", String(edge));
+  return url.toString();
+}
+
 /**
  * Collect image attachments that can be sent to a vision model.
  * Uses the direct URL first, then proxyUrl, and only accepts https image URLs.
@@ -57,7 +86,7 @@ export function collectImageAttachments(
     if (!url || !isHttpsUrl(url) || seen.has(url)) continue;
 
     seen.add(url);
-    images.push({ url, contentType, filename: attachment.filename });
+    images.push({ url: withVisionTransform(url), contentType, filename: attachment.filename });
   }
 
   return images;

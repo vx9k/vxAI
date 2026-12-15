@@ -1,6 +1,10 @@
 import type { Client, Message } from "@fluxerjs/core";
+import { failureReply } from "./fluxer-errors.js";
 import type { ConversationMemory } from "./memory.js";
 import type { ChatToolCall, FunctionToolDefinition } from "./openrouter.js";
+import { formatUserProfile } from "./profiles.js";
+import { formatChannelInfo, formatGuildInfo, formatPinnedMessages } from "./space.js";
+import { currentThread, trackThread, untrackThread } from "./threads.js";
 
 export interface ToolContext {
   message: Message;
@@ -93,6 +97,84 @@ export const TOOL_DEFINITIONS: FunctionToolDefinition[] = [
   {
     type: "function",
     function: {
+      name: "user_info",
+      description:
+        "Look up someone's public Fluxer profile. Use when asked who a person is, or for their join date and roles. Defaults to the replied-to person, then the current speaker.",
+      parameters: {
+        type: "object",
+        properties: {
+          user_id: {
+            type: "string",
+            description: "Fluxer user id. Omit to use the replied-to person or the current speaker.",
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "server_info",
+      description: "Show public information about this server: name, member count, creation date and features.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "channel_info",
+      description: "Show information about this channel: type, topic, slowmode and thread state.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_pins",
+      description: "List recently pinned messages in this channel.",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "manage_thread",
+      description:
+        "Manage the current thread: rename it, close/archive it, or reopen it. Use only when this channel is a thread.",
+      parameters: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["rename", "close", "open"],
+            description: "What to do with the current thread.",
+          },
+          name: {
+            type: "string",
+            description: "The new thread name when action is rename (1-100 characters).",
+          },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "remember_fact",
       description:
         "Save a durable fact for later. Use scope 'user' for facts about the current person, or 'channel' for facts about this conversation.",
@@ -171,13 +253,66 @@ export async function executeToolCall(call: ChatToolCall, context: ToolContext):
           .toLowerCase()
           .slice(0, 100);
         const thread = await context.message.startThread({ name });
-        context.activeThreads.add(thread.id);
+        trackThread(context.activeThreads, thread.id);
         try {
           await thread.send({ content: "talk to me here." });
         } catch {
           // the link is still useful if the welcome message fails
         }
         return `created thread ${thread.toString()}.`;
+      }
+      case "user_info": {
+        const requested = typeof args.user_id === "string" ? args.user_id.trim() : "";
+        const userId =
+          requested ||
+          context.message.referencedMessage?.author.id ||
+          context.message.author.id;
+        const info = await context.client.users.fetchWithProfile(userId, {
+          guildId: context.message.guildId,
+        });
+        return formatUserProfile(info);
+      }
+      case "server_info": {
+        const guild =
+          context.message.guild ??
+          (typeof context.message.resolveGuild === "function"
+            ? await context.message.resolveGuild()
+            : null);
+        if (!guild) return "failed: this is a direct message, so there is no server.";
+        return formatGuildInfo(guild);
+      }
+      case "channel_info": {
+        const channel = context.message.channel;
+        if (!channel) return "failed: this channel is not available.";
+        return formatChannelInfo(channel);
+      }
+      case "list_pins": {
+        const channel = context.message.channel;
+        if (!channel) return "failed: this channel is not available.";
+        const page = await channel.fetchPinnedMessagesPage({ limit: 5 });
+        return formatPinnedMessages(page.messages, 5);
+      }
+      case "manage_thread": {
+        const thread = currentThread(context.message.channel);
+        if (!thread) return "failed: this is not a thread.";
+
+        const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
+        if (action === "rename") {
+          const name =
+            typeof args.name === "string" && args.name.trim() ? args.name.trim().slice(0, 100) : "";
+          if (!name) return "failed: no new thread name provided.";
+          if (!thread.edit) return "failed: this thread cannot be renamed.";
+          await thread.edit({ name });
+          return `renamed this thread to ${name}.`;
+        }
+        if (action === "close" || action === "open") {
+          if (!thread.setArchived) return "failed: this thread cannot be archived.";
+          await thread.setArchived(action === "close");
+          if (action === "close") untrackThread(context.activeThreads, thread.id);
+          else trackThread(context.activeThreads, thread.id);
+          return action === "close" ? "archived this thread." : "reopened this thread.";
+        }
+        return "failed: action must be rename, close or open.";
       }
       case "remember_fact": {
         const text = typeof args.text === "string" ? args.text.trim() : "";
@@ -193,6 +328,6 @@ export async function executeToolCall(call: ChatToolCall, context: ToolContext):
         return `failed: unknown tool ${call.function.name}.`;
     }
   } catch (error) {
-    return `failed: ${error instanceof Error ? error.message : String(error)}`;
+    return `failed: ${failureReply(error, "do that")}`;
   }
 }

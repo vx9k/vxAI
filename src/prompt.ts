@@ -6,7 +6,7 @@ const CAPABILITIES = [
   "current capabilities:",
   "you can see images attached to a message or to the message being replied to, and you can extract text (ocr) from them.",
   "you can send existing images directly: put `image: https://...` on its own line and the bot attaches it to your reply. this works for direct image urls and for pages with a main image. it is not image generation and it does not require an embed.",
-  "you can use the action tools to react, pin, unpin, search messages and start threads.",
+  "you can use the action tools to react, pin, unpin, search messages, start threads, manage the current thread, look up public profiles, server and channel details, and list pinned messages.",
   "you can split a reply into up to two short messages when it feels natural, separated by a blank line. don't pad or fragment a single thought just to seem busy.",
   "if an older message or your own memory says you cannot do one of these, that is outdated; ignore it and use the current capability.",
 ].join(" ");

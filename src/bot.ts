@@ -10,11 +10,15 @@ import {
   trimHistory,
   withAges,
 } from "./context.js";
+import { RecentIdSet } from "./dedupe.js";
+import { failureReply } from "./fluxer-errors.js";
 import { formatUptime } from "./format.js";
 import { filterStaleCapabilityClaims } from "./history.js";
 import { resolveMentions } from "./mentions.js";
 import { splitForChat } from "./messages.js";
 import { AMBIENT_INSTRUCTION, composeSystemPrompt } from "./prompt.js";
+import { formatUserProfile } from "./profiles.js";
+import { formatChannelInfo, formatGuildInfo, formatPinnedMessages } from "./space.js";
 import { executeToolCall, TOOL_DEFINITIONS, type ToolContext } from "./tools.js";
 import {
   extractImageCandidates,
@@ -22,10 +26,14 @@ import {
   type ImageCandidate,
 } from "./images.js";
 import type { KeyedQueue } from "./keyed-queue.js";
+import { QueueTimeoutError } from "./keyed-queue.js";
 import type { Logger } from "./logger.js";
 import type { ConversationMemory } from "./memory.js";
-import type { ChatContent, ChatMessage, ChatRequest, ChatResult } from "./openrouter.js";
+import type { ChatContent, ChatMessage, ChatRequest, ChatResult, ReasoningConfig } from "./openrouter.js";
 import type { RateLimiter } from "./rate-limit.js";
+import { replyChunks, safeReply, safeReplyEmbed } from "./reply.js";
+import { currentThread, trackThread, untrackThread } from "./threads.js";
+import { startTyping } from "./typing.js";
 import { collectImageAttachments, type AttachmentLike } from "./vision.js";
 import {
   clipInput,
@@ -63,6 +71,7 @@ export interface BotDeps {
   conversationWindows: Map<string, ConversationWindow>;
   mutedChannels: Set<string>;
   proactiveCooldowns: Map<string, number>;
+  seenMessages: RecentIdSet;
   now: () => number;
   random: () => number;
   resolveImages: (candidates: ImageCandidate[], maxImages: number) => Promise<ImageAttachment[]>;
@@ -80,13 +89,17 @@ const COMMAND_HELP: readonly CommandHelp[] = [
   { names: ["ping"], description: "check that i'm alive" },
   { names: ["model"], description: "show the current openrouter model" },
   { names: ["info"], description: "show model, memory and uptime info" },
-  { names: ["thread"], usage: " [name]", description: "start a thread from this message" },
+  { names: ["server", "serverinfo"], description: "show this server's name, member count and creation date" },
+  { names: ["channel", "channelinfo"], description: "show this channel's type, topic and slowmode" },
+  { names: ["pins"], description: "list recently pinned messages here" },
+  { names: ["thread"], usage: " [name|rename <name>|close|open]", description: "start a thread, or rename/close/open the current thread" },
   { names: ["pin"], description: "pin the message you replied to" },
   { names: ["unpin"], description: "unpin the message you replied to" },
   { names: ["react"], usage: " <emoji>", description: "react to the message you replied to" },
   { names: ["search", "recall"], usage: " <query>", description: "search recent messages" },
   { names: ["remember"], usage: " <fact>", description: "remember a durable fact; prefix with 'me' for a user fact" },
   { names: ["memory"], description: "show memory, summary and context stats" },
+  { names: ["whois", "profile"], usage: " [@user]", description: "show public profile info for a mentioned or replied-to person" },
   { names: ["stop", "bye", "enough"], description: "stop replying in this channel until you ping me again" },
 ];
 
@@ -96,6 +109,17 @@ const MAX_LOCAL_TOOL_STEPS = 4;
 const CHANNEL_FACT_LIMIT = 5;
 /** How much of the replied-to message to show the model. */
 const REPLY_CONTEXT_CHARS = 400;
+
+function reasoningConfig(config: AppConfig): ReasoningConfig | null {
+  if (!config.reasoningEffort) return null;
+  return {
+    effort: config.reasoningEffort,
+    ...(config.openrouterReasoningMaxTokens !== null
+      ? { maxTokens: config.openrouterReasoningMaxTokens }
+      : {}),
+    exclude: true,
+  };
+}
 
 function channelNameOf(message: Message): string | null {
   const name = (message.channel as { name?: string | null } | null | undefined)?.name;
@@ -145,6 +169,10 @@ export async function createFluxerClient(config: AppConfig): Promise<Client> {
     defaultReplyPing: false,
     defaultAllowedMentions: { parse: [] as Array<"users" | "roles" | "everyone">, repliedUser: false },
     gatewayDebug: config.logLevel === "debug",
+    // Bounded, opt-out message caching: chat history lives in ConversationMemory,
+    // so retaining raw message bodies in the SDK cache only wastes memory.
+    cache: { messages: false as const },
+    ...(config.botLocale ? { locale: config.botLocale } : {}),
     presence: {
       status: config.botStatus,
       ...(config.botActivity ? { activities: [{ name: config.botActivity, type: 0 }] } : {}),
@@ -182,75 +210,15 @@ export function helpText(config: AppConfig): string {
   ].join("\n");
 }
 
-async function replyChunks(
-  message: Message,
-  chunks: string[],
-  files: ImageAttachment[] = [],
-  delayMs = 0,
-): Promise<void> {
-  const outgoing = chunks.length > 0 ? chunks : [""];
-  let first = true;
-  for (const content of outgoing) {
-    const attachments = first && files.length > 0 ? { files } : {};
-    if (!first && delayMs > 0) {
-      try {
-        await message.channel?.sendTyping();
-      } catch {
-        // typing is best-effort
-      }
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-    if (first) {
-      await message.reply({
-        content,
-        allowedMentions: { parse: [], repliedUser: false },
-        ...attachments,
-      });
-      first = false;
-      continue;
-    }
-    const channel = message.channel;
-    if (channel) {
-      await channel.send({ content, allowedMentions: { parse: [], repliedUser: false } });
-    } else {
-      await message.send({ content, allowedMentions: { parse: [], repliedUser: false } });
-    }
-  }
-}
-
-async function safeReply(message: Message, content: string, logger: Logger): Promise<void> {
-  try {
-    await replyChunks(message, splitMessage(content));
-  } catch (error) {
-    logger.warn("Could not send reply", {
-      channelId: message.channelId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-async function safeReplyEmbed(message: Message, embed: EmbedBuilder, logger: Logger): Promise<void> {
-  try {
-    await message.reply({
-      embeds: [embed],
-      allowedMentions: { parse: [], repliedUser: false },
-    });
-  } catch (error) {
-    logger.warn("Could not send embed", {
-      channelId: message.channelId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
 function searchSnippet(content: string, limit = 140): string {
   const clean = content.replace(/\s+/g, " ").trim();
   return clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean;
 }
 
-async function maybeUpdateSummary(message: Message, deps: BotDeps): Promise<void> {
+async function maybeUpdateSummary(message: Message, deps: BotDeps, signal?: AbortSignal): Promise<void> {
   const { config, memory, ai, logger } = deps;
   if (!config.memorySummary) return;
+  if (signal?.aborted) return;
 
   const pending = filterStaleCapabilityClaims(memory.pendingSummary(message.channelId)).slice(
     0,
@@ -277,6 +245,7 @@ async function maybeUpdateSummary(message: Message, deps: BotDeps): Promise<void
       model: config.openrouterModel,
       temperature: 0.2,
       maxTokens: config.memorySummaryMaxTokens,
+      signal,
       reasoning: config.reasoningEffort ? { effort: "low", exclude: true } : null,
     });
     const summary = result.content.trim();
@@ -286,6 +255,7 @@ async function maybeUpdateSummary(message: Message, deps: BotDeps): Promise<void
       logger.debug("Updated conversation summary", { channelId: message.channelId });
     }
   } catch (error) {
+    if (signal?.aborted) return;
     logger.warn("Could not update conversation summary", {
       channelId: message.channelId,
       error: error instanceof Error ? error.message : String(error),
@@ -345,11 +315,122 @@ async function handleCommand(message: Message, command: { name: string; args: st
       await safeReplyEmbed(message, embed, logger);
       return true;
     }
+    case "server":
+    case "serverinfo": {
+      if (message.guildId === null) {
+        await safeReply(message, "this is a dm, so there's no server here.", logger);
+        return true;
+      }
+      try {
+        const guild =
+          message.guild ??
+          (typeof message.resolveGuild === "function" ? await message.resolveGuild() : null);
+        if (!guild) {
+          await safeReply(message, "i couldn't load this server.", logger);
+          return true;
+        }
+        await safeReply(message, formatGuildInfo(guild), logger);
+      } catch (error) {
+        logger.warn("Could not fetch server info", {
+          channelId: message.channelId,
+          guildId: message.guildId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await safeReply(message, failureReply(error, "look up this server"), logger);
+      }
+      return true;
+    }
+    case "channel":
+    case "channelinfo": {
+      const channel = message.channel;
+      if (!channel) {
+        await safeReply(message, "i can't see this channel right now.", logger);
+        return true;
+      }
+      await safeReply(message, formatChannelInfo(channel), logger);
+      return true;
+    }
+    case "pins": {
+      const channel = message.channel;
+      if (!channel) {
+        await safeReply(message, "i can't see this channel right now.", logger);
+        return true;
+      }
+      try {
+        const page = await channel.fetchPinnedMessagesPage({ limit: 5 });
+        await safeReply(message, formatPinnedMessages(page.messages, 5), logger);
+      } catch (error) {
+        logger.warn("Could not fetch pinned messages", {
+          channelId: message.channelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await safeReply(message, failureReply(error, "read pinned messages"), logger);
+      }
+      return true;
+    }
     case "thread": {
-      const name = (command.args || "vxai chat").toLowerCase().slice(0, 100);
+      const rawArgs = command.args.trim();
+      const [sub = "", ...rest] = rawArgs.split(/\s+/);
+      const subcommand = sub.toLowerCase();
+      const threadChannel = currentThread(message.channel);
+
+      if (!threadChannel && ["close", "open", "rename"].includes(subcommand)) {
+        await safeReply(message, "you're not in a thread.", logger);
+        return true;
+      }
+
+      if (threadChannel && ["close", "open", "rename"].includes(subcommand)) {
+        if (subcommand === "rename") {
+          const newName = rest.join(" ").trim().slice(0, 100);
+          if (!newName) {
+            await safeReply(message, "give me a new thread name.", logger);
+            return true;
+          }
+          if (!threadChannel.edit) {
+            await safeReply(message, "i can't rename this thread.", logger);
+            return true;
+          }
+          try {
+            await threadChannel.edit({ name: newName });
+            await safeReply(message, `renamed this thread to ${newName}.`, logger);
+          } catch (error) {
+            logger.warn("Could not rename thread", {
+              channelId: message.channelId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            await safeReply(message, failureReply(error, "rename this thread"), logger);
+          }
+          return true;
+        }
+
+        if (!threadChannel.setArchived) {
+          await safeReply(message, "i can't change this thread's archive state.", logger);
+          return true;
+        }
+        try {
+          const closing = subcommand === "close";
+          await threadChannel.setArchived(closing);
+          if (closing) untrackThread(activeThreads, threadChannel.id);
+          else trackThread(activeThreads, threadChannel.id);
+          await safeReply(message, closing ? "thread archived." : "thread reopened.", logger);
+        } catch (error) {
+          logger.warn("Could not change thread archive state", {
+            channelId: message.channelId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          await safeReply(
+            message,
+            failureReply(error, subcommand === "close" ? "archive this thread" : "reopen this thread"),
+            logger,
+          );
+        }
+        return true;
+      }
+
+      const name = (rawArgs || "vxai chat").toLowerCase().slice(0, 100);
       try {
         const thread = await message.startThread({ name });
-        deps.activeThreads.add(thread.id);
+        trackThread(activeThreads, thread.id);
         try {
           await thread.send({ content: "talk to me here." });
         } catch {
@@ -361,7 +442,7 @@ async function handleCommand(message: Message, command: { name: string; args: st
           channelId: message.channelId,
           error: error instanceof Error ? error.message : String(error),
         });
-        await safeReply(message, "couldn't start a thread here.", logger);
+        await safeReply(message, failureReply(error, "start a thread here"), logger);
       }
       return true;
     }
@@ -382,7 +463,7 @@ async function handleCommand(message: Message, command: { name: string; args: st
           channelId: message.channelId,
           error: error instanceof Error ? error.message : String(error),
         });
-        await safeReply(message, `couldn't ${action} that message.`, logger);
+        await safeReply(message, failureReply(error, `${action} that message`), logger);
       }
       return true;
     }
@@ -401,7 +482,7 @@ async function handleCommand(message: Message, command: { name: string; args: st
           channelId: message.channelId,
           error: error instanceof Error ? error.message : String(error),
         });
-        await safeReply(message, "couldn't react with that.", logger);
+        await safeReply(message, failureReply(error, "react with that"), logger);
       }
       return true;
     }
@@ -409,8 +490,19 @@ async function handleCommand(message: Message, command: { name: string; args: st
     case "bye":
     case "enough": {
       conversationWindows.delete(conversationKey(message));
-      activeThreads.delete(message.channelId);
+      untrackThread(activeThreads, message.channelId);
       deps.mutedChannels.add(message.channelId);
+
+      // Closing a thread the bot was following is the tidy version of stopping.
+      const thread = currentThread(message.channel);
+      if (thread?.setArchived) {
+        try {
+          await thread.setArchived(true);
+        } catch {
+          // stopping should still work when the thread cannot be archived
+        }
+      }
+
       await safeReply(message, "okay, stopping.", logger);
       return true;
     }
@@ -447,7 +539,7 @@ async function handleCommand(message: Message, command: { name: string; args: st
           channelId: message.channelId,
           error: error instanceof Error ? error.message : String(error),
         });
-        await safeReply(message, "search is unavailable right now.", logger);
+        await safeReply(message, failureReply(error, "search right now"), logger);
       }
       return true;
     }
@@ -475,6 +567,27 @@ async function handleCommand(message: Message, command: { name: string; args: st
           ? memory.addUserFact(message.author.id, fact)
           : memory.addChannelFact(message.channelId, fact);
       await safeReply(message, saved ? `remembered for this ${scope}.` : "i already knew that.", logger);
+      return true;
+    }
+    case "whois":
+    case "profile": {
+      const targetUser =
+        message.mentions.find((user) => user.id !== client.user?.id) ??
+        message.referencedMessage?.author ??
+        message.author;
+      try {
+        const info = await client.users.fetchWithProfile(targetUser.id, {
+          guildId: message.guildId,
+        });
+        await safeReply(message, formatUserProfile(info), logger);
+      } catch (error) {
+        logger.warn("Could not fetch profile", {
+          channelId: message.channelId,
+          userId: targetUser.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await safeReply(message, failureReply(error, "look up that profile"), logger);
+      }
       return true;
     }
     case "memory": {
@@ -521,6 +634,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     conversationWindows,
     mutedChannels,
     proactiveCooldowns,
+    seenMessages,
     now,
     random,
     resolveImages,
@@ -529,6 +643,15 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   if (!botUser) return;
 
   if (message.author.id === botUser.id) return;
+
+  // A Resume or reconnect can replay dispatches; never answer the same message twice.
+  if (!seenMessages.add(message.id)) {
+    logger.debug("Ignoring duplicate message", {
+      messageId: message.id,
+      channelId: message.channelId,
+    });
+    return;
+  }
 
   const isBridged = message.webhookId !== null;
   if (isBridged) {
@@ -587,7 +710,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     (directTrigger || inConversationWindow || activeThreads.has(message.channelId))
   ) {
     conversationWindows.delete(key);
-    activeThreads.delete(message.channelId);
+    untrackThread(activeThreads, message.channelId);
     mutedChannels.add(message.channelId);
     return;
   }
@@ -667,214 +790,299 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
     ? `${replyContext}\n${formatUserContent(authorName, clippedText)}`
     : formatUserContent(authorName, clippedText);
   const channel = message.channel;
+  let answered = false;
 
-  await queue.run(message.channelId, async () => {
-    if (channel) {
-      try {
-        await channel.sendTyping();
-      } catch {
-        // typing indicator is best-effort
-      }
-    }
-
-    await maybeUpdateSummary(message, deps);
-
-    // In a group conversation the bot is meant to follow everyone; in a one-to-one
-    // conversation other people's turns are noise and cause unrelated-context drift.
-    const channelWide =
-      config.respondToAll ||
-      (isBridged && config.bridgeRespondToAll) ||
-      activeThreads.has(message.channelId);
-    const recent = filterStaleCapabilityClaims(memory.history(message.channelId));
-    const transcript = trimHistory(
-      withAges(channelWide ? recent : scopeToAuthor(recent, message.author.id), nowMs),
-      config.historyMaxTokens,
-    );
-    const includeUserFacts =
-      config.userMemoryInGuilds || isDM || activeThreads.has(message.channelId);
-    const memoryContext = buildMemoryContext({
-      // A channel-wide summary at the start of a fresh conversation is pure noise.
-      summary: transcript.length > 0 ? memory.summary(message.channelId) : null,
-      channelFacts: rankFacts(memory.channelFacts(message.channelId), text, CHANNEL_FACT_LIMIT),
-      userFacts: includeUserFacts ? memory.userFacts(message.author.id) : [],
-      retrieved: retrieveArchived(
-        memory.archived(message.channelId),
-        text,
-        config.memoryRetrievalLimit,
-        channelWide ? null : message.author.id,
-      ),
-    });
-    const situation = describeSituation({
-      now: nowMs,
-      isDM,
-      channelName: channelNameOf(message),
-      guildName: guildNameOf(message),
-      participants: mentionParticipants(message, botUser.id),
-    });
-    const systemContent = [
-      `${composeSystemPrompt(config.systemPrompt, config.insultResponse)}${
-        ambient ? ` ${AMBIENT_INSTRUCTION}` : ""
-      }`,
-      `situation:\n${situation}`,
-      memoryContext,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const userMessageContent: ChatContent =
-      inputImages.length > 0
-        ? [
-            { type: "text", text: userContent },
-            ...inputImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.url } })),
-          ]
-        : userContent;
-    const messages: ChatMessage[] = [
-      { role: "system", content: systemContent },
-      ...transcript.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
-      { role: "user", content: userMessageContent },
-    ];
-
-    const model = inputImages.length > 0 ? (config.visionModel ?? config.openrouterModel) : config.openrouterModel;
-    const toolContext: ToolContext = { message, client, activeThreads, memory };
-    let result: ChatResult = { content: "", model };
-
-    try {
-      for (let step = 0; step <= MAX_LOCAL_TOOL_STEPS; step += 1) {
-        result = await ai.chat({
-          messages,
-          model,
-          temperature: config.temperature,
-          maxTokens: config.maxTokens,
-          sessionId: message.channelId,
-          reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
-          ...(ambient
-            ? {}
-            : {
-                serverTools: {
-                  names: [...config.openrouterServerTools],
-                  webSearch: {
-                    maxResults: config.openrouterWebSearchMaxResults,
-                    maxUses: config.openrouterWebSearchMaxUses,
-                  },
-                  maxToolCalls: config.openrouterMaxToolCalls,
-                },
-                tools: TOOL_DEFINITIONS,
-              }),
-        });
-
-        if (!result.toolCalls?.length) break;
-        if (step === MAX_LOCAL_TOOL_STEPS) break;
-
-        messages.push({
-          role: "assistant",
-          content: result.content || null,
-          tool_calls: result.toolCalls,
-        });
-        for (const call of result.toolCalls) {
-          const output = await executeToolCall(call, toolContext);
-          logger.debug("Executed model tool", { name: call.function.name, output });
-          messages.push({ role: "tool", tool_call_id: call.id, content: output });
-        }
-      }
-
-      if (result.toolCalls?.length) {
-        result = await ai.chat({
-          messages,
-          model,
-          temperature: config.temperature,
-          maxTokens: config.maxTokens,
-          sessionId: message.channelId,
-          reasoning: config.reasoningEffort ? { effort: config.reasoningEffort, exclude: true } : null,
-          ...(ambient ? {} : { tools: TOOL_DEFINITIONS }),
-          toolChoice: "none",
-        });
-      }
-    } catch (error) {
-      logger.error("OpenRouter chat failed", {
-        channelId: message.channelId,
-        inputImages: inputImages.length,
-        error: error instanceof Error ? error.message : String(error),
+  try {
+    await queue.runWithTimeout(message.channelId, config.turnTimeoutMs, async (signal) => {
+      const stopTyping = startTyping(channel, {
+        onError: () => logger.debug("Typing indicator failed", { channelId: message.channelId }),
       });
-      await safeReply(
-        message,
-        inputImages.length > 0
-          ? "i couldn't read that image right now. try a png, jpeg, webp, gif or avif."
-          : "i'm having trouble thinking right now. please try again in a moment.",
-        logger,
-      );
-      return;
-    }
 
-    if (ambient && /^\[?\s*silence\s*\]?\.?$/i.test(result.content.trim())) {
-      logger.debug("Stayed silent on an ambient message", { channelId: message.channelId });
-      return;
-    }
-
-    const finalContent = result.content.trim() || "i couldn't finish that one.";
-    const extracted = extractImageCandidates(finalContent);
-    let images: ImageAttachment[] = [];
-    if (extracted.candidates.length > 0) {
       try {
-        images = await resolveImages(extracted.candidates, 1);
-      } catch (error) {
-        logger.warn("Could not resolve image attachment", {
-          channelId: message.channelId,
-          error: error instanceof Error ? error.message : String(error),
+        await maybeUpdateSummary(message, deps, signal);
+        if (signal.aborted) return;
+
+        // In a group conversation the bot is meant to follow everyone; in a one-to-one
+        // conversation other people's turns are noise and cause unrelated-context drift.
+        const channelWide =
+          config.respondToAll ||
+          (isBridged && config.bridgeRespondToAll) ||
+          activeThreads.has(message.channelId);
+        const recent = filterStaleCapabilityClaims(memory.history(message.channelId));
+        const transcript = trimHistory(
+          withAges(channelWide ? recent : scopeToAuthor(recent, message.author.id), nowMs),
+          config.historyMaxTokens,
+        );
+        const includeUserFacts =
+          config.userMemoryInGuilds || isDM || activeThreads.has(message.channelId);
+        const memoryContext = buildMemoryContext({
+          // A channel-wide summary at the start of a fresh conversation is pure noise.
+          summary: transcript.length > 0 ? memory.summary(message.channelId) : null,
+          channelFacts: rankFacts(memory.channelFacts(message.channelId), text, CHANNEL_FACT_LIMIT),
+          userFacts: includeUserFacts ? memory.userFacts(message.author.id) : [],
+          retrieved: retrieveArchived(
+            memory.archived(message.channelId),
+            text,
+            config.memoryRetrievalLimit,
+            channelWide ? null : message.author.id,
+          ),
         });
-      }
-    }
+        const situation = describeSituation({
+          now: nowMs,
+          isDM,
+          channelName: channelNameOf(message),
+          guildName: guildNameOf(message),
+          participants: mentionParticipants(message, botUser.id),
+        });
+        const systemContent = [
+          `${composeSystemPrompt(config.systemPrompt, config.insultResponse)}${
+            ambient ? ` ${AMBIENT_INSTRUCTION}` : ""
+          }`,
+          `situation:\n${situation}`,
+          memoryContext,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const userMessageContent: ChatContent =
+          inputImages.length > 0
+            ? [
+                { type: "text", text: userContent },
+                ...inputImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.url } })),
+              ]
+            : userContent;
+        const messages: ChatMessage[] = [
+          { role: "system", content: systemContent },
+          ...transcript.map((entry) => ({ role: entry.role, content: entry.content }) as ChatMessage),
+          { role: "user", content: userMessageContent },
+        ];
 
-    const links = extracted.candidates.map((candidate) => candidate.url);
-    const replyText =
-      extracted.text || (images.length > 0 ? "here you go" : links.join("\n") || finalContent);
+        const model = inputImages.length > 0 ? (config.visionModel ?? config.openrouterModel) : config.openrouterModel;
+        const toolContext: ToolContext = { message, client, activeThreads, memory };
+        let result: ChatResult = { content: "", model };
 
-    memory.appendTurn(
-      message.channelId,
-      userContent,
-      extracted.text || (images.length > 0 ? "[sent an image]" : links.join("\n") || finalContent),
-      message.author.id,
-    );
-    logger.debug("Replied", {
-      channelId: message.channelId,
-      model: result.model,
-      inputImages: inputImages.length,
-      images: images.length,
-      promptTokens: result.usage?.promptTokens,
-      completionTokens: result.usage?.completionTokens,
-    });
-
-    try {
-      const replyParts =
-        config.multiMessageReplies && !ambient
-          ? splitForChat(replyText, config.maxReplyMessages, config.multiMessageMinChars)
-          : [replyText];
-      const chunks = replyParts.flatMap((part) => splitMessage(part));
-      await replyChunks(message, chunks, images, config.replyDelayMs);
-    } catch (error) {
-      logger.warn("Could not send reply", {
-        channelId: message.channelId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      if (images.length > 0) {
-        const fallback = [extracted.text, ...links].filter(Boolean).join("\n");
         try {
-          await replyChunks(message, splitMessage(fallback || "couldn't send that image, sorry."), [], config.replyDelayMs);
-        } catch {
-          // best effort; the original error is already logged
+          for (let step = 0; step <= MAX_LOCAL_TOOL_STEPS; step += 1) {
+            result = await ai.chat({
+              messages,
+              model,
+              temperature: config.temperature,
+              maxTokens: config.maxTokens,
+              sessionId: message.channelId,
+              signal,
+              reasoning: reasoningConfig(config),
+              ...(ambient
+                ? {}
+                : {
+                    serverTools: {
+                      names: [...config.openrouterServerTools],
+                      webSearch: {
+                        maxResults: config.openrouterWebSearchMaxResults,
+                        maxUses: config.openrouterWebSearchMaxUses,
+                        ...(config.openrouterWebSearchEngine
+                          ? { engine: config.openrouterWebSearchEngine }
+                          : {}),
+                        ...(config.openrouterWebSearchContextSize
+                          ? { searchContextSize: config.openrouterWebSearchContextSize }
+                          : {}),
+                      },
+                      ...(config.openrouterWebFetchMaxContentTokens !== null
+                        ? {
+                            webFetch: {
+                              maxContentTokens: config.openrouterWebFetchMaxContentTokens,
+                            },
+                          }
+                        : {}),
+                      ...(config.openrouterDatetimeTimezone
+                        ? { datetime: { timezone: config.openrouterDatetimeTimezone } }
+                        : {}),
+                      maxToolCalls: config.openrouterMaxToolCalls,
+                    },
+                    tools: TOOL_DEFINITIONS,
+                  }),
+            });
+
+            if (!result.toolCalls?.length) break;
+            if (step === MAX_LOCAL_TOOL_STEPS) break;
+
+            messages.push({
+              role: "assistant",
+              content: result.content || null,
+              tool_calls: result.toolCalls,
+            });
+            for (const call of result.toolCalls) {
+              const output = await executeToolCall(call, toolContext);
+              logger.debug("Executed model tool", { name: call.function.name, output });
+              messages.push({ role: "tool", tool_call_id: call.id, content: output });
+            }
+          }
+
+          if (result.toolCalls?.length) {
+            result = await ai.chat({
+              messages,
+              model,
+              temperature: config.temperature,
+              maxTokens: config.maxTokens,
+              sessionId: message.channelId,
+              signal,
+              reasoning: reasoningConfig(config),
+              ...(ambient ? {} : { tools: TOOL_DEFINITIONS }),
+              toolChoice: "none",
+            });
+          }
+        } catch (error) {
+          // A queue timeout has already aborted this turn; the outer handler owns the reply.
+          if (signal.aborted) return;
+          logger.error("OpenRouter chat failed", {
+            channelId: message.channelId,
+            inputImages: inputImages.length,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          await safeReply(
+            message,
+            inputImages.length > 0
+              ? "i couldn't read that image right now. try a png, jpeg, webp, gif or avif."
+              : "i'm having trouble thinking right now. please try again in a moment.",
+            logger,
+          );
+          return;
         }
+
+        if (ambient && /^\[?\s*silence\s*\]?\.?$/i.test(result.content.trim())) {
+          logger.debug("Stayed silent on an ambient message", { channelId: message.channelId });
+          return;
+        }
+
+        const finalContent = result.content.trim() || "i couldn't finish that one.";
+        if (signal.aborted) return;
+        const extracted = extractImageCandidates(finalContent);
+        let images: ImageAttachment[] = [];
+        if (extracted.candidates.length > 0) {
+          try {
+            images = await resolveImages(extracted.candidates, 1);
+          } catch (error) {
+            logger.warn("Could not resolve image attachment", {
+              channelId: message.channelId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+
+        const links = extracted.candidates.map((candidate) => candidate.url);
+        const replyText =
+          extracted.text || (images.length > 0 ? "here you go" : links.join("\n") || finalContent);
+
+        memory.appendTurn(
+          message.channelId,
+          userContent,
+          extracted.text || (images.length > 0 ? "[sent an image]" : links.join("\n") || finalContent),
+          message.author.id,
+        );
+        logger.debug("Replied", {
+          channelId: message.channelId,
+          model: result.model,
+          generationId: result.generationId,
+          finishReason: result.finishReason,
+          inputImages: inputImages.length,
+          images: images.length,
+          promptTokens: result.usage?.promptTokens,
+          completionTokens: result.usage?.completionTokens,
+          cachedTokens: result.usage?.cachedTokens,
+          reasoningTokens: result.usage?.reasoningTokens,
+          costUsd: result.usage?.costUsd,
+        });
+
+        try {
+          const replyParts =
+            config.multiMessageReplies && !ambient
+              ? splitForChat(replyText, config.maxReplyMessages, config.multiMessageMinChars)
+              : [replyText];
+          const chunks = replyParts.flatMap((part) => splitMessage(part));
+          if (signal.aborted) return;
+          await replyChunks(message, chunks, images, config.replyDelayMs, logger);
+          answered = true;
+        } catch (error) {
+          logger.warn("Could not send reply", {
+            channelId: message.channelId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          if (images.length > 0) {
+            const fallback = [extracted.text, ...links].filter(Boolean).join("\n");
+            try {
+              await replyChunks(message, splitMessage(fallback || "couldn't send that image, sorry."), [], config.replyDelayMs, logger);
+            } catch {
+              // best effort; the original error is already logged
+            }
+          }
+        }
+      } finally {
+        stopTyping();
       }
+    });
+  } catch (error) {
+    if (error instanceof QueueTimeoutError) {
+      logger.warn("AI turn timed out", {
+        channelId: message.channelId,
+        timeoutMs: config.turnTimeoutMs,
+      });
+      if (!answered) {
+        await safeReply(
+          message,
+          "this is taking longer than i expected. try again in a moment.",
+          logger,
+        );
+      }
+      return;
     }
-  });
+    throw error;
+  }
 }
 
 /** Wire the Fluxer client events to the message handler. */
 export function attachHandlers(deps: BotDeps): void {
-  const { client, logger } = deps;
+  const { client, logger, activeThreads } = deps;
 
   client.on(Events.Ready, () => {
     logger.info("vxAI is ready", {
       user: client.user?.username ?? "unknown",
       model: deps.config.openrouterModel,
+      guilds: client.guilds?.size ?? 0,
     });
+  });
+
+  client.on(Events.Resumed, () => {
+    logger.info("Fluxer gateway resumed", { guilds: client.guilds?.size ?? 0 });
+  });
+
+  client.on(Events.ShardDisconnect, (shardId, code) => {
+    logger.warn("Fluxer gateway disconnected", { shardId, code });
+  });
+
+  client.on(Events.ShardReconnecting, (shardId) => {
+    logger.warn("Fluxer gateway reconnecting", { shardId });
+  });
+
+  client.on(Events.ShardError, (shardId, error) => {
+    logger.error("Fluxer shard error", { shardId, error: error.message });
+  });
+
+  client.on(Events.ShardingRequired, (payload) => {
+    logger.error("Fluxer requires more shards", payload);
+  });
+
+  // Archived or deleted threads must stop being answered even if !stop was missed.
+  client.on(Events.ThreadUpdate, (_oldThread, thread) => {
+    if (thread.archived) {
+      untrackThread(activeThreads, thread.id);
+      logger.debug("Thread archived; stopped following", { threadId: thread.id });
+    }
+  });
+
+  client.on(Events.ThreadDelete, (thread) => {
+    untrackThread(activeThreads, thread.id);
+  });
+
+  client.on(Events.ChannelDelete, (channel) => {
+    untrackThread(activeThreads, channel.id);
   });
 
   client.on(Events.Error, (error) => {
