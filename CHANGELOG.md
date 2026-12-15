@@ -2,6 +2,13 @@
 
 All notable changes to vxAI are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] — 2026-12-15
+
+### Changed
+
+- Default persona is now an absolute derp: lowercase-only replies, no emojis, no kaomoji, no roleplay asterisks and no ai-slop phrasing.
+- Canned bot replies (help, reset, ping, model, rate limit, errors, attachments) are lowercase and emoji-free to match.
+
 ## [0.2.0] — 2026-12-15
 
 ### Changed

@@ -92,10 +92,16 @@ test("rejects invalid values without echoing secrets", () => {
   assert.throws(() => loadConfig({ ...baseEnv, RATE_LIMIT_PER_MINUTE: "-1" }), /RATE_LIMIT_PER_MINUTE/);
 });
 
-test("default companion prompt is silly but stays honest and careful", () => {
+test("default companion prompt is derpy, lowercase, emoji-free and anti-ai-slop", () => {
+  assert.equal(DEFAULT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT.toLowerCase());
+  assert.doesNotMatch(DEFAULT_SYSTEM_PROMPT, /\p{Extended_Pictographic}/u);
+
   const prompt = DEFAULT_SYSTEM_PROMPT.toLowerCase();
-  assert.match(prompt, /silly/);
-  assert.match(prompt, /dumb|airhead|goofy/);
+  assert.match(prompt, /derp|silly/);
+  assert.match(prompt, /lowercase/);
+  assert.match(prompt, /never use capital letters/);
+  assert.match(prompt, /emojis/);
+  assert.match(prompt, /ai-slop/);
   assert.match(prompt, /honest/);
   assert.match(prompt, /serious/);
 });

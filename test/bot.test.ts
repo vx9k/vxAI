@@ -227,13 +227,32 @@ test("handles help and reset commands without calling the AI", async () => {
   const help = createFakeMessage({ guildId: "g1", content: "!help" });
   await handleMessage(help.message, deps);
   assert.equal(calls.length, 0);
-  assert.match(help.sent[0]?.content ?? "", /vxAI/);
+  const helpReply = help.sent[0]?.content ?? "";
+  assert.match(helpReply, /vxai/);
+  assert.equal(helpReply, helpReply.toLowerCase());
+  assert.doesNotMatch(helpReply, /\p{Extended_Pictographic}/u);
 
   const reset = createFakeMessage({ guildId: "g1", content: "!reset" });
   await handleMessage(reset.message, deps);
   assert.equal(calls.length, 0);
   assert.match(reset.sent[0]?.content ?? "", /cleared/i);
   assert.deepEqual(memory.history("c1"), []);
+});
+
+test("canned replies are lowercase and emoji-free", async () => {
+  const { deps } = createDeps();
+  const ping = createFakeMessage({ content: "!ping" });
+  await handleMessage(ping.message, deps);
+  assert.equal(ping.sent[0]?.content, "pong!");
+
+  const rateLimited = createDeps({ config: { rateLimitPerMinute: 1 } });
+  const first = createFakeMessage({ id: "m1", content: "one" });
+  await handleMessage(first.message, rateLimited.deps);
+  const second = createFakeMessage({ id: "m2", content: "two" });
+  await handleMessage(second.message, rateLimited.deps);
+  const rateReply = second.sent[0]?.content ?? "";
+  assert.equal(rateReply, rateReply.toLowerCase());
+  assert.doesNotMatch(rateReply, /\p{Extended_Pictographic}/u);
 });
 
 test("unknown commands fall through to chat in DMs", async () => {

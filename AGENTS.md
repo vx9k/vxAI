@@ -53,7 +53,7 @@ test/             one test file per module (strict TypeScript)
 ## Conventions
 
 - Keep runtime dependencies minimal. `@fluxerjs/core` is currently the only runtime dependency; OpenRouter is called with native `fetch`.
-- Default model/reasoning lives in `src/config.ts` (`deepseek/deepseek-v4.1-flash`, `low`, hidden reasoning). The default persona in `DEFAULT_SYSTEM_PROMPT` is intentionally silly/a bit dumb, but must stay honest and careful for serious topics.
+- Default model/reasoning lives in `src/config.ts` (`deepseek/deepseek-v4.1-flash`, `low`, hidden reasoning). The default persona in `DEFAULT_SYSTEM_PROMPT` is an absolute silly derp: all lowercase, zero emojis, no ai-slop writing, but must stay honest and careful for serious topics. Canned bot replies should follow the same lowercase, emoji-free style.
 - Use dependency injection for testability (e.g. `OpenRouterClient` accepts `fetchImpl`/`sleep`; `handleMessage` takes `BotDeps`).
 - Keep the test suite hermetic: no real network calls, no real tokens, no writes outside temp dirs. Tests must not require Fluxer/OpenRouter credentials.
 - Log through `src/logger.ts`. Never log tokens, API keys, or full message content at info level.

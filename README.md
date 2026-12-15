@@ -1,12 +1,12 @@
 # vxAI
 
-**vxAI** is an open-source, slightly silly AI companion bot for [Fluxer](https://fluxer.app), powered by [OpenRouter](https://openrouter.ai) with **DeepSeek** on low thinking mode. It remembers the flow of a conversation per channel, replies naturally in DMs, mentions, and reply threads, and can be given any personality you like.
+**vxAI** is an open-source, absolutely derpy AI companion bot for [Fluxer](https://fluxer.app), powered by [OpenRouter](https://openrouter.ai) with **DeepSeek** on low thinking mode. It remembers the flow of a conversation per channel, replies naturally in DMs, mentions, and reply threads, and can be given any personality you like.
 
 Licensed under [AGPL-3.0-or-later](LICENSE).
 
 ## Features
 
-- 🤖 **Silly AI companion** — a lovable airhead with goofy jokes and bad puns by default; customise with `SYSTEM_PROMPT`
+- 🤖 **Derpy AI companion** — absolute silly derp energy with all-lowercase replies, zero emojis and no ai-slop; customise with `SYSTEM_PROMPT`
 - 🐋 **DeepSeek on low thinking mode** — defaults to `deepseek/deepseek-v4.1-flash` with OpenRouter `reasoning: { effort: "low" }`
 - 🧠 **Per-channel memory** — sliding window with TTL, optional JSON persistence, `!reset` to forget
 - 💬 **Natural triggers** — replies to DMs, `@mentions`, and replies to its messages; optional `RESPOND_TO_ALL`
@@ -33,7 +33,7 @@ Fluxer Gateway (WebSocket) ──▶ @fluxerjs/core ──▶ src/bot.ts
 
 Conversation memory is stored per channel in `data/memory.json` by default (configurable, or disable persistence with `STORE_PATH=none`). Each request sends the system prompt, the recent history for that channel, and the new user message. User messages are labelled with the speaker's display name so multi-user channels stay understandable.
 
-By default requests go to `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`: DeepSeek thinks a little before replying, and the reasoning text is hidden so only the silly answer is posted. The default persona is playfully dumb and goofy, but it is instructed to be honest and drop the act for serious or real-world risky topics (health, safety, money, legal, emergencies).
+By default requests go to `deepseek/deepseek-v4.1-flash` with `reasoning: { effort: "low", exclude: true }`: DeepSeek thinks a little before replying, and the reasoning text is hidden so only the derpy answer is posted. The default persona is an absolute silly derp: lowercase only, no emojis, no ai-slop writing, short chatty replies. It is instructed to be honest and drop the act for serious or real-world risky topics (health, safety, money, legal, emergencies).
 
 ## Quick start
 
@@ -113,7 +113,7 @@ All configuration is done through environment variables (see [`.env.example`](.e
 | `OPENROUTER_BASE_URL` | | `https://openrouter.ai/api/v1` | API base URL override |
 | `OPENROUTER_SITE_URL` | | — | `HTTP-Referer` attribution header |
 | `OPENROUTER_SITE_NAME` | | `vxAI` | `X-OpenRouter-Title` attribution header |
-| `SYSTEM_PROMPT` | | built-in silly companion prompt | Custom persona/instructions |
+| `SYSTEM_PROMPT` | | built-in derpy companion prompt | Custom persona/instructions |
 | `OPENROUTER_MAX_TOKENS` | | `600` | Max completion tokens |
 | `OPENROUTER_TEMPERATURE` | | `0.9` | Sampling temperature (`0`–`2`) |
 | `OPENROUTER_TIMEOUT_MS` | | `60000` | Request timeout |
@@ -132,10 +132,10 @@ All configuration is done through environment variables (see [`.env.example`](.e
 
 ### Customising the companion
 
-The built-in persona is a silly, lovable airhead that keeps replies short, makes goofy jokes, and gets a bit confused on purpose — while staying kind and switching to honest, careful answers for serious topics. Override it with `SYSTEM_PROMPT` in `.env`, for example:
+The built-in persona is an absolute derp: it writes only in lowercase, never uses emojis, avoids ai-slop phrasing, and stays silly, spacey and a bit clueless — while staying kind and switching to honest, careful answers for serious topics. Override it with `SYSTEM_PROMPT` in `.env`, for example:
 
 ```env
-SYSTEM_PROMPT="You are vxAI, a cheerful space-enthusiast companion. You love asking people about their day, keep replies short and warm, and use the occasional space emoji. Never claim to be human."
+SYSTEM_PROMPT="you are vxai, a cheerful space nerd who keeps replies short and warm. never claim to be human."
 ```
 
 To change how much DeepSeek thinks, set `OPENROUTER_REASONING_EFFORT` (`low` by default; `off` disables the reasoning field entirely).

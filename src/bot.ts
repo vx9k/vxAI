@@ -49,17 +49,17 @@ export async function createFluxerClient(config: AppConfig): Promise<Client> {
 export function helpText(config: AppConfig): string {
   const p = config.prefix;
   return [
-    "**vxAI** — your AI companion on Fluxer ✨",
+    "**vxai** — your derpy ai companion on fluxer",
     "",
-    "Talk to me in DMs, or mention me / reply to one of my messages in a server.",
+    "talk to me in dms, or mention me / reply to one of my messages in a server.",
     "",
-    "**Commands**",
+    "**commands**",
     `\`${p}help\` — show this help`,
     `\`${p}reset\` — clear this channel's conversation memory`,
-    `\`${p}ping\` — check that I'm alive`,
-    `\`${p}model\` — show the current OpenRouter model`,
+    `\`${p}ping\` — check that i'm alive`,
+    `\`${p}model\` — show the current openrouter model`,
     "",
-    `Powered by OpenRouter (\`${config.openrouterModel}\`).`,
+    `powered by openrouter with deepseek on low thinking (\`${config.openrouterModel}\`).`,
   ].join("\n");
 }
 
@@ -110,16 +110,16 @@ async function handleCommand(message: Message, command: { name: string; args: st
       memory.reset(message.channelId);
       const text =
         config.maxHistoryMessages > 0
-          ? "Memory cleared for this channel. Fresh start! 🧹"
-          : "Memory is disabled, so there's nothing to clear. 🙂";
+          ? "memory cleared for this channel. fresh start!"
+          : "memory is disabled, so there's nothing to clear.";
       await safeReply(message, text, logger);
       return true;
     }
     case "ping":
-      await safeReply(message, "Pong! 🏓", logger);
+      await safeReply(message, "pong!", logger);
       return true;
     case "model":
-      await safeReply(message, `I'm currently using \`${config.openrouterModel}\` via OpenRouter.`, logger);
+      await safeReply(message, `i'm currently using \`${config.openrouterModel}\` via openrouter.`, logger);
       return true;
     default:
       return false;
@@ -164,9 +164,9 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   let text = stripBotMention(message.content, botUser.id);
   if (!text) {
     if (message.attachments.size > 0) {
-      await safeReply(message, "I can't view attachments yet — tell me about it in text and I'm all ears!", logger);
+      await safeReply(message, "i can't view attachments yet — tell me about it in text and i'm all ears!", logger);
     } else if (isDM || mentioned || repliedToBot) {
-      await safeReply(message, "I'm here! What's on your mind?", logger);
+      await safeReply(message, "i'm here! what's on your mind?", logger);
     }
     return;
   }
@@ -175,7 +175,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
   if (!rate.allowed) {
     const seconds = Math.max(1, Math.ceil(rate.retryAfterMs / 1000));
     logger.debug("Rate limited user", { userId: message.author.id, channelId: message.channelId });
-    await safeReply(message, `Whoa, slow down a little — try again in about ${seconds}s. 🙂`, logger);
+    await safeReply(message, `whoa, slow down a little — try again in about ${seconds}s.`, logger);
     return;
   }
 
@@ -214,7 +214,7 @@ export async function handleMessage(message: Message, deps: BotDeps): Promise<vo
         channelId: message.channelId,
         error: error instanceof Error ? error.message : String(error),
       });
-      await safeReply(message, "I'm having trouble thinking right now. Please try again in a moment. 🙏", logger);
+      await safeReply(message, "i'm having trouble thinking right now. please try again in a moment.", logger);
       return;
     }
 
